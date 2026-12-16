@@ -8,6 +8,7 @@ import { watchAggro, isHostile } from './library/mobs.js';
 import { installReflexes } from './reflexes.js';
 import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
+import { startHarness } from './harness.js';
 import { SelfPrompter } from './self_prompter.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
 import { serverProxy, sendOutputToServer } from './mindserver_proxy.js';
@@ -105,7 +106,7 @@ export class Agent {
             if (this.prompter.profile.skin)
                 this.bot.chat(`/skin set URL ${this.prompter.profile.skin.model} ${this.prompter.profile.skin.path}`);
             else
-                this.bot.chat(`/skin clear`);
+                { if (this.prompter.profile.keep_skin !== true) this.bot.chat(`/skin clear`); } // ours (Red, 2026-12-15): keep_skin leaves the server's own skin (SkinsRestorer) alone
         });
 		const spawnTimeoutDuration = settings.spawn_timeout;
         const spawnTimeout = setTimeout(() => {
@@ -125,6 +126,8 @@ export class Agent {
                 console.log(`${this.name} spawned.`);
                 this.clearBotLogs();
               
+                // with settings.harness, an outside harness does the thinking in place of the model loop (harness.js)
+                if (settings.harness) this.harness = startHarness(this);
                 this._setupEventHandlers(save_data, init_message, note);
                 this.startEvents();
               
@@ -153,6 +156,8 @@ export class Agent {
             // bots talk to each other with !messageBot only: what another bot says in chat is not for this one
             if (serverProxy.isOtherAgent(username)) return;
             if (settings.only_chat_with.length > 0 && !settings.only_chat_with.includes(username)) return;
+            // ours (Red, 2026-12-15): players whose chat this bot never answers, like RED, the other bot on the server
+            if ((settings.ignore_chat_from || []).includes(username)) return;
             try {
                 if (ignore_messages.some((m) => message.startsWith(m))) return;
 
