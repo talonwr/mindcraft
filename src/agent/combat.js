@@ -76,8 +76,8 @@ export const combat = {
         // round what is on it (skills.threatsNear), it runs faster than anything that walks, it hits what comes
         // within reach in passing, and it fights only what holds it up: an enemy at it while it is not getting on.
         // Where the next steps dig or build it is not at a run, and all is as before
-        const running = TRAVEL.includes(agent.actions.currentActionLabel) && !bot.pathfinder.workAhead?.()
-            && (moving || now - combat.action_since < 2500);
+        const running = TRAVEL.includes(agent.actions.currentActionLabel) && (!!bot.dashing || (!bot.pathfinder.workAhead?.()
+            && (moving || now - combat.action_since < 2500))); // (dashing: skills.grabDrops, which stops and turns among them)
 
         // (from m5c) an archer need not be near or have a way to the bot to hurt it. with a bow, and nothing in
         // its face, an idle bot answers every archer that has it in sight

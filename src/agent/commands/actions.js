@@ -1,5 +1,6 @@
 import * as skills from '../library/skills.js';
 import settings from '../settings.js';
+import Vec3 from 'vec3';
 import { serverProxy } from '../mindserver_proxy.js';
 import { resolveTarget, findTarget, CHEST, FURNACE, BED, ATTACKED, VILLAGER, USED_ON, DESTINATION, LOOKED_AT, FOLLOWED } from './target.js';
 
@@ -165,7 +166,10 @@ export const actionsList = [
             // a position is gone to as it is: the block there may be too far away to see yet
             if (target.block_loc) {
                 const [x, y, z] = target.block_loc;
-                return await skills.goToPosition(bot, x + 0.5, y, z + 0.5, closeness); // the middle of the block
+                const there = await skills.goToPosition(bot, x + 0.5, y, z + 0.5, closeness); // the middle of the block
+                // (run) sent to a place where things lie, the bot comes away with them: see skills.grabDrops
+                if (!bot.interrupt_code && Math.hypot(bot.entity.position.x - x, bot.entity.position.z - z) < 12) await skills.grabDrops(bot, new Vec3(x + 0.5, y, z + 0.5));
+                return there;
             }
             const found = findTarget(agent, target, DESTINATION);
             if (!found) return;

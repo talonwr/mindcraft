@@ -2787,6 +2787,64 @@ export async function pickupNearbyItems(bot) {
 }
 
 
+// (run) What lies on the ground at a place the bot was sent to, fetched at a run whatever stands round it: its own
+// things where it died, above all. Arriving is not having them: RED ran 309 blocks back to his pile in a river,
+// stood a block from it with empty hands, and was driven off by the drowned until it was gone (2026-12-17). The
+// idle pickup leaves what lies among monsters, rightly, when nobody sent the bot for it. Here somebody did.
+export async function grabDrops(bot, center, radius = 7, seconds = 20) {
+    const inOrOverLava = (pos) => [0, -1].some(dy => bot.blockAt(pos.offset(0, dy, 0))?.name === 'lava');
+    const skip = new Map();
+    const lying = () => Object.values(bot.entities).filter(e => e.name === 'item' && e.isValid !== false && e.position.distanceTo(center) <= radius
+        && !inOrOverLava(e.position) && (skip.get(e.id) ?? 0) < Date.now());
+    if (!lying().length || bot.inventory.emptySlotCount() < 1) return 0;
+    const tally = () => { const t = {}; for (const i of bot.inventory.items()) t[i.name] = (t[i.name] ?? 0) + i.count; return t; };
+    const before = tally();
+    const careful = new pf.Movements(bot);
+    careful.canDig = false; careful.allow1by1towers = false; careful.scafoldingBlocks = [];
+    const start = Date.now();
+    let target = null, since = 0, by_path = false, last_strike = 0;
+    bot.dashing = true; // combat.js: as on a run, the bot is not turned from this by what is round it
+    try {
+        while (Date.now() - start < seconds * 1000 && !bot.interrupt_code && bot.health > 5) {
+            const now = Date.now();
+            const me = bot.entity.position;
+            const items = lying().sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me));
+            if (!items.length) break;
+            if (items[0] !== target) { target = items[0]; since = now; by_path = false; bot.pathfinder.setGoal(null); }
+            if (now - since > 5000) { skip.set(target.id, now + 15000); target = null; continue; } // it will not come: the others first
+            const d = target.position.distanceTo(me);
+            if (bot.entity.isInWater || d < 2.5) {
+                // the last steps, and all of it in water, by the keys: a thing in water drifts, and is swum to
+                if (by_path) { bot.pathfinder.setGoal(null); by_path = false; }
+                await bot.lookAt(target.position.offset(0, 0.2, 0), true);
+                bot.setControlState('forward', true);
+                bot.setControlState('sprint', true);
+                bot.setControlState('jump', bot.entity.isInWater ? target.position.y > me.y - 0.4 : bot.entity.onGround && target.position.y > me.y + 0.6);
+            }
+            else if (!by_path) {
+                bot.setControlState('forward', false); bot.setControlState('jump', false);
+                bot.pathfinder.setMovements(careful);
+                bot.pathfinder.setGoal(new pf.goals.GoalFollow(target, 0), true);
+                by_path = true;
+            }
+            const close = world.getNearestEntityWhere(bot, e => mc.isHostile(e) && e.name !== 'creeper', 3.2);
+            if (close && now - last_strike > 600) { last_strike = now; try { bot.attack(close); } catch (err) {/* gone */} }
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+    } finally {
+        bot.dashing = false;
+        bot.pathfinder.setGoal(null);
+        for (const key of ['forward', 'sprint', 'jump']) bot.setControlState(key, false);
+    }
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const after = tally();
+    const got = Object.keys(after).filter(name => after[name] > (before[name] ?? 0)).map(name => `${after[name] - (before[name] ?? 0)} ${name}`);
+    const left = lying().length;
+    if (got.length) log(bot, `Picked up what lay here: ${got.join(', ')}.${left ? ` ${left} things still lie here.` : ''}`);
+    else if (left) log(bot, `Could not get to the ${left} things lying here.`);
+    return got.length;
+}
+
 export async function breakBlockAt(bot, x, y, z) {
     /**
      * Break the block at the given position. Will use the bot's equipped item.
