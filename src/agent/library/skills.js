@@ -4304,7 +4304,8 @@ export async function goToGoal(bot, goal) {
     traceless.allow1by1towers = false;
     // (run) see threatsNear: every search of this walk counts the enemies, where they are now
     const threats = { list: threatsNear(bot), planned: [] };
-    const threatStep = (block) => threats.list.length ? threatCostAt(threats.list, block.position.x, block.position.y, block.position.z) : 0;
+    // (a block of a chunk that is not loaded has no position: the search reaches those on a walk of a few hundred blocks, and RED's whole body went down on one, 2026-12-17)
+    const threatStep = (block) => threats.list.length && block?.position ? threatCostAt(threats.list, block.position.x, block.position.y, block.position.z) : 0;
     for (const movements of [nonDestructiveMovements, destructiveMovements, intactMovements, traceless]) movements.exclusionAreasStep.push(threatStep);
     threats.planned = threats.list;
     const intact = bot.entity.isInWater ? null : await searchPath(bot, intactMovements, goal, pathfind_timeout / 2);
@@ -4388,7 +4389,7 @@ export async function goToGoal(bot, goal) {
 
     // (run) an enemy that has come onto the next steps of the way since it was planned: plan again from here
     let last_replan = 0;
-    const threatInterval = setInterval(() => {
+    const threatInterval = setInterval(() => { try {
         threats.list = threatsNear(bot);
         if (!threats.list.length || !bot.pathfinder.replan) return;
         const now = Date.now();
@@ -4400,7 +4401,7 @@ export async function goToGoal(bot, goal) {
             threats.planned = threats.list;
             bot.pathfinder.replan('threat');
         }
-    }, 250);
+    } catch (err) { console.error('threat watch:', err.message); } }, 250);
 
     prof_t1 = Date.now();
     bot.pathfinder.setMovements(final_movements);
