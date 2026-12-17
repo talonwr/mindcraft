@@ -264,7 +264,7 @@ class Harness {
             const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(body === undefined ? '' : JSON.stringify(body)); };
             try {
                 const path = (req.url ?? '').split('?')[0];
-                if (req.method === 'GET' && path === '/health') return send(200, { agent: this.agent.name, running: this.running.size });
+                if (req.method === 'GET' && path === '/health') return send(200, { agent: this.agent.name, running: this.running.size, online: this.online() });
                 if (req.method !== 'POST') return send(path === '/mcp' ? 405 : 404);
                 let raw = '';
                 for await (const chunk of req) raw += chunk;
@@ -279,9 +279,9 @@ class Harness {
                     if (this.token && req.headers.authorization !== 'Bearer ' + this.token) return send(401, { error: 'no' });
                     if (typeof body?.text !== 'string') return send(400, { error: 'say needs text' });
                     // a whisper to someone who has left is dropped: it is never said in the open instead
-                    if (body.to !== undefined && body.to !== null && !(typeof body.to === 'string' && this.agent.bot.players[body.to])) return send(409, { error: body.to + ' is not in the game' });
+                    if (body.to !== undefined && body.to !== null && !(typeof body.to === 'string' && this.agent.bot.players[body.to])) return send(409, { error: body.to + ' is not in the game', online: this.online() });
                     await this.say(body.text, body.to ?? null);
-                    return send(200, { ok: true });
+                    return send(200, { ok: true, online: this.online() });
                 }
                 return send(404);
             } catch (err) {
