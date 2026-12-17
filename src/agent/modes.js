@@ -511,6 +511,7 @@ export async function execute(mode, agent, func, timeout=-1) {
 
     let should_reprompt = 
         interrupted_action && // it interrupted a previous action
+        !agent.actions.journey && // (run) nor a walk that goes on by itself when this is done
         !agent.actions.resume_func && // there is no resume function
         !agent.self_prompter.isActive() && // self prompting is not on
         !code_return.interrupted; // this mode action was not interrupted by something else

@@ -154,7 +154,7 @@ export async function runJob(job) {
         await rcon.run(`execute unless block ${at} air run setblock ${at} gold_block`);
     }
     await sleep((course.settle ?? 1) * 1000);
-    await cell.killEntities(course.size, 'item');
+    await cell.killEntities(course.size, 'item,tag=!ch_keep'); // what a course itself laid on the ground (tagged ch_keep) stays
     // the automatic behaviours this course wants on or off, over the usual ones
     await Promise.all(Object.entries({ ...MODES, ...(course.modes ?? {}) }).map(([mode_name, on]) => solution.command(agent, 'setMode', { mode_name, on })));
 

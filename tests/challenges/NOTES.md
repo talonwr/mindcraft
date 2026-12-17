@@ -322,3 +322,27 @@ a farm and a branch mine, got iron and diamonds, and lit a portal. The nether is
 many deaths, items lost with each, bots stranded waiting for food from bots that died on the way. Most of what
 it turned up is in the sections above. Left open by it: nothing in the defence is written for water, and bots
 hunting in water with actions they wrote themselves swam too slowly.
+
+
+## 17 Dec 2026, Red: a walk is one thing, and it goes round what is on it
+
+Seen in play (RED, 16 Dec, 650 blocks at night): ten fights and three deaths on one walk. In the lab: `run_night`,
+`run_bare`, `run_woods` (saved). Base arrived 29 times of 54 with 24 deaths; with the change 51 of 51, no deaths, in
+half the time, damage 1 to 6 a run against 25 to 36. Combat (5 runs a course) and pathfinder (2 runs) unchanged.
+
+- `skills.threatsNear` / `threatCostAt`: every search of `goToGoal` charges for ground near an enemy (step
+  exclusion, capped under the 100 that forbids a step), and `pathfinder.replan()` searches again, keys held, when
+  an enemy has come onto the next ten nodes. Archers get no more room than walkers: a wider berth cost a quarter
+  more time for the same arrows.
+- `combat.js`, `running`: on a travel action, getting on, with no dig or build in the next steps, the bot is not
+  taken off its way for a creeper, an arrow, a blow or empty hands; it turns back under 5 health only. Standing
+  held up with an enemy at it, it fights as before.
+- `commands/actions.js`, `runAsJourney`: `goTo` goes on after a mode has had the body, and the model is not
+  prompted in between. It ends on arrival, failure, death, another command, or six takeovers without getting on.
+- `avoidEnemies`: in water it swims to a bank no enemy stands on, at the surface (`swimAshore`), and a heading
+  is kept a second. The drowning in play (to and fro on a river bed, self_preservation paused) did not show in
+  `flee_river`: base lives there with 18 damage, the change with none.
+- The runner keeps item entities tagged `ch_keep` (job.js), so a course can lay things on the ground.
+- The cell at x 4895 fails to build in every run with 8 bots ("That position is not loaded"): the rig, not the bot.
+- Not done: a sidestep from arrows at a run (damage past six skeletons is 4 to 9 with or without the change).
+

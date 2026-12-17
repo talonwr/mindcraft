@@ -45,6 +45,8 @@ export class ActionManager {
         this.timedout = false;
         this.resume_func = null;
         this.resume_name = '';
+        this.cut_by = null; // (run) the label of whatever asked the running action to stop, null when nothing has
+        this.journey = null; // (run) the walk that goes on after a reflex, see runAsJourney in commands/actions.js
         this.last_action_time = 0;
         this.recent_action_counter = 0;
     }
@@ -159,6 +161,7 @@ export class ActionManager {
                 }
                 if (this.executing) {
                     console.log(`action "${actionLabel}" trying to interrupt current action "${this.currentActionLabel}"`);
+                    this.cut_by = actionLabel;
                 }
                 await this.stop();
             } finally {
@@ -172,6 +175,7 @@ export class ActionManager {
             this.executing = true;
             this.currentActionLabel = actionLabel;
             this.currentActionFn = actionFn;
+            this.cut_by = null;
 
             // timeout in minutes
             if (timeout > 0) {

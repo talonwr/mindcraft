@@ -66,6 +66,18 @@ export const combat = {
         const covered = combat.seen_at.length > 0 ? combat.seen_at[0].pos.distanceTo(bot.entity.position) : 0;
         const moving = covered > 1.5;
         combat.seen_at.push({ time: now, pos: bot.entity.position.clone() });
+        if (agent.actions.currentActionLabel !== combat.action) {
+            combat.action = agent.actions.currentActionLabel;
+            combat.action_since = now;
+        }
+        // (run) A bot on its way somewhere, at a run, is not taken off its way to fight. It was: a creeper within
+        // six blocks, an arrow, a blow, each ended the walk for a fight in the open, and a walk of 650 blocks at
+        // night was ten fights and a death (RED, 2026-12-16). What it is sent for is to get there. Its way bends
+        // round what is on it (skills.threatsNear), it runs faster than anything that walks, it hits what comes
+        // within reach in passing, and it fights only what holds it up: an enemy at it while it is not getting on.
+        // Where the next steps dig or build it is not at a run, and all is as before
+        const running = TRAVEL.includes(agent.actions.currentActionLabel) && !bot.pathfinder.workAhead?.()
+            && (moving || now - combat.action_since < 2500);
 
         // (from m5c) an archer need not be near or have a way to the bot to hurt it. with a bow, and nothing in
         // its face, an idle bot answers every archer that has it in sight
@@ -96,7 +108,7 @@ export const combat = {
         // a pack of walkers, more than the bot should take on where it stands: three blocks up none of them
         // reaches it, and it reaches them. A busy bot is taken off its work for this: two piglins take an
         // unarmoured bot from full health to dead in under a second, and it used to work on until it was hit
-        if (goes && now - (combat.tower_at ?? 0) > 4000 && skills.shouldTower(bot)) {
+        if (goes && !running && now - (combat.tower_at ?? 0) > 4000 && skills.shouldTower(bot)) {
             combat.tower_at = now;
             return { owner: 'aggression', message: 'Too many to fight down here. Building up out of reach.', run: async () => {
                 bot.towering = true; // (y2a) see self_preservation
@@ -147,16 +159,13 @@ export const combat = {
         if (sheltered && (!skills.hasMeleeWeapon(bot) || bot.health < 14)) return null;
         // walled in, it stays in whatever its health: it comes out when it is told to do something
         const come_out = false;
-        if (agent.actions.currentActionLabel !== combat.action) {
-            combat.action = agent.actions.currentActionLabel;
-            combat.action_since = now;
-        }
         const hurt = now - bot.lastDamageTime < 3000;
         const under_fire = hurt && !!archer_vis;
         // with no sword or axe, an archer or a creeper is not fought: the bot gets out of its sight or away
         // a busy bot is only taken off its work for that once it is hit or the enemy is close
         // (being cornered changes nothing here: fists do not get a bot out of that corner)
-        const outmatched = skills.outmatched(bot, enemy) &&
+        // (run) nor at a run: with empty hands the bot's legs are all it has, and they were taking it where it was going
+        const outmatched = skills.outmatched(bot, enemy) && !(running && bot.health > 5) &&
             (agent.isIdle() || hurt || bot.entity.position.distanceTo(enemy.position) < 6);
         const bow_answer = !near_creeper && skills.canShoot(bot) && skills.archersInSight(bot, 24).length > 0;
         // (y2a) not to a blaze that hangs over a drop: isClearPath calls a bridge built out to it a way, and the
@@ -185,15 +194,17 @@ export const combat = {
         if (stand) combat.cornered_until = Math.max(combat.cornered_until, now + 10000);
         const go_on = travelling && !slow_ahead && (bot.health >= skills.RETREAT_HEALTH ? under_fire && (covered > 3.5 || now - combat.action_since < 2500 || unreachable_archer) // (the walk may have only just begun)
             : exposed);
-        const retreat = flees && clear && (outmatched || (unreachable_archer && !go_on) || (bot.health < skills.RETREAT_HEALTH && now > combat.cornered_until && !go_on));
+        // (run) at a run the bot is getting away already, and forward: it turns back only when nearly dead
+        const retreat = flees && clear && (outmatched || (unreachable_archer && !go_on && !running) || (bot.health < (running ? 5 : skills.RETREAT_HEALTH) && now > combat.cornered_until && !go_on));
         // with a shield, a creeper is never passed by: a hit in passing only lights it, and walking on leaves the
         // blast at the bot's back. without a shield, a close or lit creeper is also stopped for so the bot backs off
         const off_hand = bot.inventory.slots[45];
         const has_shield = !!off_hand && off_hand.name.includes('shield');
-        const creeper = !!near_creeper && (has_shield || bot.entity.position.distanceTo(near_creeper.position) < 5 || (near_creeper.metadata?.[16] ?? -1) > 0);
+        // (run) at a run a creeper is left behind: its fuse goes out when the bot is seven blocks off, and a sprint is faster than it walks
+        const creeper = !running && !!near_creeper && (has_shield || bot.entity.position.distanceTo(near_creeper.position) < 5 || (near_creeper.metadata?.[16] ?? -1) > 0);
         // a bot that is busy and getting somewhere keeps going for walkers, hitting in passing;
         // but under active arrow fire or near a creeper it responds immediately before dropping to critical health
-        if (!creeper && (!under_fire || go_on) && !retreat && !stand && !agent.isIdle() && (go_on || moving || !hurt || now - combat.action_since < 2000)) {
+        if (!creeper && (!under_fire || go_on || running) && !retreat && !stand && !agent.isIdle() && (go_on || running || moving || !hurt || now - combat.action_since < 2000)) {
             if (enemy.name !== 'creeper' && now - combat.strike_at >= 600 && bot.entity.position.distanceTo(enemy.position) < 3.2) {
                 combat.strike_at = now;
                 await strike(bot, enemy);

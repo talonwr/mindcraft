@@ -1,5 +1,5 @@
 diff --git a/node_modules/mineflayer-pathfinder/index.js b/node_modules/mineflayer-pathfinder/index.js
-index b38bd30..792011e 100644
+index b38bd30..62e42bb 100644
 --- a/node_modules/mineflayer-pathfinder/index.js
 +++ b/node_modules/mineflayer-pathfinder/index.js
 @@ -14,6 +14,7 @@ const interactableBlocks = require('./lib/interactable.json')
@@ -306,7 +306,7 @@ index b38bd30..792011e 100644
      bot.emit('goal_updated', goal, dynamic)
      resetPath('goal_updated')
    }
-@@ -152,6 +360,10 @@ function inject (bot) {
+@@ -152,25 +360,121 @@ function inject (bot) {
    }
  
    bot.pathfinder.isMoving = () => path.length > 0
@@ -316,8 +316,13 @@ index b38bd30..792011e 100644
 +  bot.pathfinder.workAhead = (steps = 6) => digging || placing || path.slice(0, steps).some(node => node.toPlace?.length > 0 || node.toBreak?.length > 0)
    bot.pathfinder.isMining = () => digging
    bot.pathfinder.isBuilding = () => placing
++  // (run) the next nodes of the way, and a new search from where the bot is without letting go of its keys:
++  // for a walk that has to bend round something that moves (an enemy coming onto it)
++  bot.pathfinder.pathAhead = (steps = 12) => path.slice(0, steps)
++  bot.pathfinder.replan = (reason = 'replan') => { if (path.length > 0 && !stopPathing && !digging && !placing) resetPath(reason, false) }
  
-@@ -160,17 +372,105 @@ function inject (bot) {
+   bot.pathfinder.goto = (goal) => {
+     return gotoUtil(bot, goal)
    }
  
    bot.pathfinder.stop = () => {
@@ -425,7 +430,7 @@ index b38bd30..792011e 100644
          curPoint.x = Math.floor(curPoint.x) + 0.5
          curPoint.y = Math.floor(curPoint.y)
          curPoint.z = Math.floor(curPoint.z) + 0.5
-@@ -204,8 +504,31 @@ function inject (bot) {
+@@ -204,8 +508,31 @@ function inject (bot) {
      return newPath
    }
  
@@ -457,7 +462,7 @@ index b38bd30..792011e 100644
      let minI = 0
      let minDistance = 1000
      for (let i = 0; i < path.length; i++) {
-@@ -226,11 +549,21 @@ function inject (bot) {
+@@ -226,11 +553,21 @@ function inject (bot) {
      const reached = Math.abs(dx) <= 0.35 && Math.abs(dz) <= 0.35 && Math.abs(dy) < 1
      if (minI + 1 < path.length && n1.toBreak.length === 0 && n1.toPlace.length === 0) {
        const n2 = path[minI + 1]
@@ -482,7 +487,7 @@ index b38bd30..792011e 100644
      path.splice(0, minI)
    }
  
-@@ -338,6 +671,13 @@ function inject (bot) {
+@@ -338,6 +675,13 @@ function inject (bot) {
      const blockX = Math.floor(bot.entity.position.x) + 0.5
      const blockZ = Math.floor(bot.entity.position.z) + 0.5
  
@@ -496,7 +501,7 @@ index b38bd30..792011e 100644
      // Make sure our bounding box don't collide with neighboring blocks
      // otherwise recenter the position
      if (Math.abs(bot.entity.position.x - blockX) > 0.2) { bot.entity.position.x = blockX }
-@@ -364,10 +704,18 @@ function inject (bot) {
+@@ -364,10 +708,18 @@ function inject (bot) {
      const targetPitch = -1.421
      const viewVector = getViewVector(targetPitch, targetYaw)
      // While the bot is not in the right position rotate the view and press back while crouching
@@ -518,7 +523,7 @@ index b38bd30..792011e 100644
        return false
      }
      bot.setControlState('back', false)
-@@ -391,12 +739,21 @@ function inject (bot) {
+@@ -391,12 +743,21 @@ function inject (bot) {
      stopPathing = false
      stateGoal = null
      path = []
@@ -540,7 +545,7 @@ index b38bd30..792011e 100644
      if (isPositionNearPath(oldBlock.position, path) && oldBlock.type !== newBlock.type) {
        resetPath('block_updated', false)
      }
-@@ -416,7 +773,88 @@ function inject (bot) {
+@@ -416,7 +777,88 @@ function inject (bot) {
      }
    })
  
@@ -629,7 +634,7 @@ index b38bd30..792011e 100644
      // Test freemotion
      if (stateMovements && stateMovements.allowFreeMotion && stateGoal && stateGoal.entity) {
        const target = stateGoal.entity
-@@ -439,20 +877,53 @@ function inject (bot) {
+@@ -439,20 +881,53 @@ function inject (bot) {
        }
      }
  
@@ -684,7 +689,7 @@ index b38bd30..792011e 100644
      if (path.length === 0) {
        lastNodeTime = performance.now()
        if (stateGoal && stateMovements) {
-@@ -463,39 +934,124 @@ function inject (bot) {
+@@ -463,39 +938,124 @@ function inject (bot) {
              fullStop()
            }
          } else if (!pathUpdated) {
@@ -816,7 +821,7 @@ index b38bd30..792011e 100644
              })
          }
  
-@@ -512,54 +1068,106 @@ function inject (bot) {
+@@ -512,54 +1072,106 @@ function inject (bot) {
      // Handle block placement
      // TODO: sneak when placing or make sure the block is not interactive
      if (placing || nextPoint.toPlace.length > 0) {
@@ -929,7 +934,7 @@ index b38bd30..792011e 100644
                  resetPath('place_error')
                })
                .then(() => {
-@@ -568,7 +1176,9 @@ function inject (bot) {
+@@ -568,7 +1180,9 @@ function inject (bot) {
                  lastNodeTime = performance.now()
                })
            })
@@ -940,7 +945,7 @@ index b38bd30..792011e 100644
        }
        return
      }
-@@ -576,13 +1186,64 @@ function inject (bot) {
+@@ -576,13 +1190,64 @@ function inject (bot) {
      let dx = nextPoint.x - p.x
      const dy = nextPoint.y - p.y
      let dz = nextPoint.z - p.z
@@ -1006,7 +1011,7 @@ index b38bd30..792011e 100644
        path.shift()
        if (path.length === 0) { // done
          // If the block the bot is standing on is not a full block only checking for the floored position can fail as
-@@ -598,39 +1259,139 @@ function inject (bot) {
+@@ -598,39 +1263,139 @@ function inject (bot) {
        nextPoint = path[0]
        if (nextPoint.toBreak.length > 0 || nextPoint.toPlace.length > 0) {
          fullStop()
@@ -1280,7 +1285,7 @@ index 0b8b9de..51d0cd4 100644
        }
      }
 diff --git a/node_modules/mineflayer-pathfinder/lib/movements.js b/node_modules/mineflayer-pathfinder/lib/movements.js
-index a7e3505..56f025b 100644
+index a7e3505..233b67b 100644
 --- a/node_modules/mineflayer-pathfinder/lib/movements.js
 +++ b/node_modules/mineflayer-pathfinder/lib/movements.js
 @@ -23,11 +23,20 @@ class Movements {
@@ -2015,7 +2020,7 @@ index a7e3505..56f025b 100644
 +  updateLavaAvoidance () {
 +    const registry = this.bot.registry
 +    const lavaId = registry.blocksByName.lava.id
-     
+ 
 -    return neighbors
 +    // Check if bot.entity exists and is initialized
 +    if (this.bot.entity && this.bot.entity.isInLava) {

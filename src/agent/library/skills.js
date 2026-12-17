@@ -4097,6 +4097,62 @@ export async function swimToShore(bot) {
     return false;
 }
 
+// (run) Out of the water with enemies about: to the nearest bank that none of them stands on, swum at the top
+// of the water where there is air. Fleeing in a river was done on its bed, from one spot to the next between two
+// drowned, with nothing watching the air: RED drowned there with health to spare (2026-12-16).
+async function swimAshore(bot, hostiles, max_seconds = 8) {
+    const me = bot.entity.position;
+    const feet = me.floored();
+    const isFree = (block) => block && block.boundingBox !== 'block' && !isWaterBlock(block) && block.name !== 'lava';
+    let best = null, best_score = Infinity;
+    for (let dx = -16; dx <= 16; dx++) {
+        for (let dz = -16; dz <= 16; dz++) {
+            const flat = Math.hypot(dx, dz);
+            if (flat > 16) continue;
+            for (let dy = 2; dy >= -2; dy--) {
+                const spot = feet.offset(dx, dy, dz);
+                if (bot.blockAt(spot.offset(0, -1, 0))?.boundingBox !== 'block' || !isFree(bot.blockAt(spot)) || !isFree(bot.blockAt(spot.offset(0, 1, 0)))) continue;
+                let score = flat;
+                for (const e of hostiles) {
+                    const d = e.position.distanceTo(spot);
+                    if (d < 6) score += (6 - d) * 3;
+                }
+                if (score < best_score) { best_score = score; best = spot; }
+                break;
+            }
+        }
+    }
+    const start = Date.now();
+    let last_strike = 0;
+    try {
+        while (Date.now() - start < max_seconds * 1000 && !bot.interrupt_code) {
+            const now = Date.now();
+            const at = bot.entity.position;
+            if (!bot.entity.isInWater && bot.entity.onGround) return true;
+            let aim = best ? best.offset(0.5, 0, 0.5) : null;
+            if (!aim) {
+                // no bank in sight: away from the nearest of them, along the top
+                const nearest = hostiles.filter(e => e.isValid).sort((a, b) => a.position.distanceTo(at) - b.position.distanceTo(at))[0];
+                if (!nearest) return false;
+                const away = at.minus(nearest.position); away.y = 0;
+                aim = at.plus(away.norm() > 0.1 ? away.normalize().scaled(6) : new Vec3(6, 0, 0));
+            }
+            await bot.lookAt(new Vec3(aim.x, at.y + 1.6, aim.z), true);
+            bot.setControlState('forward', true);
+            bot.setControlState('sprint', true);
+            bot.setControlState('jump', true);
+            const close = world.getNearestEntityWhere(bot, e => mc.isHostile(e) && e.name !== 'creeper', 3.2);
+            if (close && now - last_strike > 600) { last_strike = now; try { bot.attack(close); } catch (err) {/* gone */} }
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        return !bot.entity.isInWater && bot.entity.onGround;
+    } finally {
+        bot.setControlState('forward', false);
+        bot.setControlState('sprint', false);
+        bot.setControlState('jump', false);
+    }
+}
+
 async function getFree(bot) {
     /**
      * Deal with what keeps the bot from moving at all, which the pathfinder can't plan around:
@@ -4147,6 +4203,39 @@ async function getFree(bot) {
             break;
         }
     }
+}
+
+// (run) Enemies on the way. A walk was planned as if the land were empty: straight past a creeper, through a
+// pack, and the modes then took the bot off its walk to deal with what it had walked into. Here the ground near
+// an enemy is dear to the search, dearer the nearer, so the way bends round them where there is room, and the
+// walk is planned again when one comes onto it. Dear, never forbidden: with no way round, the bot goes through.
+// A creeper lights its fuse within three blocks, so it is given the widest berth.
+// (an archer is not given more room than a walker: it shoots as well from fifteen blocks as from five, and a way
+// that bent wide round six skeletons took a quarter longer under the same arrows)
+const THREAT_REACH = { creeper: 7, witch: 8, drowned: 6 };
+export function threatsNear(bot, range = 32) {
+    const me = bot.entity.position;
+    const list = [];
+    for (const e of Object.values(bot.entities)) {
+        if (e === bot.entity || !mc.isHostile(e) || isFlyer(e) || e.name === 'phantom') continue;
+        if (e.position.distanceTo(me) > range) continue;
+        list.push({ id: e.id, x: e.position.x, y: e.position.y, z: e.position.z, r: THREAT_REACH[e.name] ?? 5, w: e.name === 'creeper' ? 15 : 9 });
+    }
+    return list;
+}
+/** What standing in a block costs a search for the enemies near it: counted for the feet and the head, so twice a step. */
+export function threatCostAt(list, x, y, z) {
+    let cost = 0;
+    for (const t of list) {
+        const dy = y - t.y;
+        if (dy > 4 || dy < -4) continue;
+        const dx = x + 0.5 - t.x, dz = z + 0.5 - t.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= t.r * t.r) continue;
+        const near = 1 - Math.sqrt(d2) / t.r;
+        cost += t.w * near * near;
+    }
+    return Math.min(cost, 40); // a step over 100 is no step at all to the search
 }
 
 export async function goToGoal(bot, goal) {
@@ -4213,6 +4302,11 @@ export async function goToGoal(bot, goal) {
     traceless.neverTrample = true;
     traceless.scafoldingBlocks = [];
     traceless.allow1by1towers = false;
+    // (run) see threatsNear: every search of this walk counts the enemies, where they are now
+    const threats = { list: threatsNear(bot), planned: [] };
+    const threatStep = (block) => threats.list.length ? threatCostAt(threats.list, block.position.x, block.position.y, block.position.z) : 0;
+    for (const movements of [nonDestructiveMovements, destructiveMovements, intactMovements, traceless]) movements.exclusionAreasStep.push(threatStep);
+    threats.planned = threats.list;
     const intact = bot.entity.isInWater ? null : await searchPath(bot, intactMovements, goal, pathfind_timeout / 2);
     // (or by one that crosses farmland at all: the search may have put a block down in the field to step on)
     const over_farmland = intact?.status === 'success' && intact.path.some(move => move.trampling ||
@@ -4292,6 +4386,22 @@ export async function goToGoal(bot, goal) {
         }
     }, 1000);
 
+    // (run) an enemy that has come onto the next steps of the way since it was planned: plan again from here
+    let last_replan = 0;
+    const threatInterval = setInterval(() => {
+        threats.list = threatsNear(bot);
+        if (!threats.list.length || !bot.pathfinder.replan) return;
+        const now = Date.now();
+        if (now - last_replan < 600) return;
+        const moved = threats.list.filter(t => { const was = threats.planned.find(p => p.id === t.id); return !was || Math.hypot(was.x - t.x, was.z - t.z) > 1.5; });
+        if (!moved.length) return;
+        if (bot.pathfinder.pathAhead(10).some(node => threatCostAt(moved, node.x, node.y, node.z) > 2.5)) {
+            last_replan = now;
+            threats.planned = threats.list;
+            bot.pathfinder.replan('threat');
+        }
+    }, 250);
+
     prof_t1 = Date.now();
     bot.pathfinder.setMovements(final_movements);
     const remaining = () => goal.heuristic(bot.entity.position.floored());
@@ -4340,6 +4450,7 @@ export async function goToGoal(bot, goal) {
     } finally {
         clearInterval(doorCheckInterval);
         clearInterval(stallInterval);
+        clearInterval(threatInterval);
         bot.removeListener('diggingCompleted', onDigCompleted);
         bot.removeListener('path_reset', onPathReset);
         pfProfile(bot, 'goToGoal', prof_t0, prof_t1, prof_from, prof_before);
@@ -5939,9 +6050,9 @@ export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
     movements.canDig = false;
     movements.allow1by1towers = false;
     movements.scafoldingBlocks = [];
-    let heading = null, heading_since = 0, heading_from = null, last_strike = 0, last_eat = 0, settled_since = 0;
+    let heading = null, heading_since = 0, heading_from = null, last_strike = 0, last_eat = 0, settled_since = 0, heading_chosen = 0;
     const avoid = []; // spots that turned out not to be reachable
-    let sheltered = false, shelter_tried = 0, shield_up = false, last_dodge = 0;
+    let sheltered = false, shelter_tried = 0, shield_up = false, last_dodge = 0, swam_at = 0;
     const lowerShield = () => { if (shield_up) { bot.deactivateItem(); shield_up = false; } };
     const stop = () => { bot.pathfinder.setGoal(null); heading = null; };
     try {
@@ -5973,6 +6084,16 @@ export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
                 continue;
             }
             sheltered = false;
+            // (run) in water: out of it first, see swimAshore. self_preservation is paused here, so the air is this loop's to mind
+            if (bot.entity.isInWater && now - swam_at > 1000) {
+                stop();
+                lowerShield();
+                if (isWaterBlock(bot.blockAt(me.offset(0, 1.62, 0))) && bot.oxygenLevel !== undefined && bot.oxygenLevel < 12) await swimToSurface(bot, 6);
+                if (!bot.interrupt_code) await swimAshore(bot, hostilesNear(bot, 24));
+                swam_at = Date.now();
+                enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), distance);
+                continue;
+            }
             if (now - shelter_tried > 4000 && shouldDigIn(bot, hostilesNear(bot, 32))) {
                 stop();
                 lowerShield();
@@ -6062,7 +6183,10 @@ export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
             const spot = fleeSpot(bot, hostiles, heading, avoid);
             if (spot) {
                 settled_since = 0;
-                if (!heading || heading.distanceTo(spot) > 2.5) {
+                // (run) a heading is kept for a second unless an enemy has come to stand at it: between two enemies
+                // the best spot changes with every step, and the bot went to and fro between them
+                if (!heading || (heading.distanceTo(spot) > 2.5 && (now - heading_chosen > 1000 || hostiles.some(e => e.position.distanceTo(heading) < 3.5)))) {
+                    heading_chosen = now;
                     heading = spot; heading_since = now; heading_from = me.clone();
                     bot.pathfinder.setMovements(movements);
                     bot.pathfinder.setGoal(new pf.goals.GoalNear(spot.x, spot.y, spot.z, 1));

@@ -25,6 +25,55 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
     return wrappedAction;
 }
 
+// (run) A walk somewhere is one thing from the order to the arrival. A reflex that took the body (a blow
+// answered, a fire got out of, a meal) used to end the walk, and whoever gave the order was told and gave it
+// again: seconds standing in the open each time, ten times on one walk at night. Here the walk waits for the
+// reflex and goes on from where the bot then is. It ends for good when it arrives or fails, when the bot dies,
+// when another order or a stop takes its place, or when reflexes keep taking over without the bot getting on.
+function runAsJourney(actionFn) {
+    return async function (agent, ...args) {
+        const label = 'action:goTo';
+        const bot = agent.bot;
+        const actions = agent.actions;
+        const journey = { died: false };
+        const onDeath = () => { journey.died = true; };
+        const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+        const over = () => journey.died || actions.journey !== journey;
+        bot.once('death', onDeath);
+        const started = Date.now();
+        const took_over = {};
+        let stalled = 0;
+        try {
+            for (let leg = 1; ; leg++) {
+                actions.journey = journey;
+                const from = bot.entity.position.clone();
+                const ret = await actions.runAction(label, async () => { await actionFn(agent, ...args); }, { timeout: -1 });
+                const cuts = Object.entries(took_over).map(([name, times]) => times > 1 ? `${name} ${times} times` : name).join(', ');
+                const note = cuts ? `\nOn the way your reflexes took over (${cuts}) and the walk went on after each.` : '';
+                if (!ret.interrupted || ret.timedout) return (ret.message ?? '') + note;
+                const by = actions.cut_by;
+                if (over() || !by?.startsWith('mode:')) return; // cut off for good: reported as that
+                took_over[by.substring(5)] = (took_over[by.substring(5)] ?? 0) + 1;
+                stalled = bot.entity.position.distanceTo(from) < 4 ? stalled + 1 : 0;
+                // the reflex has the body: wait for it, and for whatever follows it before the bot is idle
+                await sleep(150);
+                while (actions.executing || actions.waiting > 0) {
+                    if (over() || (actions.executing && !actions.currentActionLabel.startsWith('mode:'))) return;
+                    await sleep(100);
+                }
+                if (over()) return;
+                if (stalled >= 6 || leg >= 40 || Date.now() - started > 20 * 60000) {
+                    const p = bot.entity.position;
+                    return `Stopped at (${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)}) before getting there: your reflexes kept taking over (${cuts || by.substring(5)})${stalled >= 6 ? ' without the walk getting on' : ''}. Deal with what is here, or go another way.`;
+                }
+            }
+        } finally {
+            bot.removeListener('death', onDeath);
+            if (actions.journey === journey) actions.journey = null;
+        }
+    };
+}
+
 /** Runs fn for each item of an items-and-counts param, one after another, until interrupted. */
 async function forEachItem(agent, items, fn) {
     for (const [item_name, num] of Object.entries(items)) {
@@ -62,6 +111,7 @@ export const actionsList = [
         name: '!stop',
         description: 'Force stop all actions and commands that are currently executing.',
         perform: async function (agent) {
+            agent.actions.journey = null; // (run) a walk that would have gone on after a reflex ends here too
             await agent.actions.stop();
             agent.clearBotLogs();
             agent.actions.cancelResume();
@@ -101,13 +151,13 @@ export const actionsList = [
     },
     {
         name: '!goTo',
-        description: 'Go to a target: a player, the nearest entity or block of a type, one entity by its id, or the block at a position.',
+        description: 'Go to a target, however far: a player, the nearest entity or block of a type, one entity by its id, or the block at a position. The whole way is this one action: it runs, keeps clear of enemies, and goes on by itself after a reflex takes over. It ends when it arrives or can not get there.',
         params: {
             'target': DESTINATION,
             'closeness': {type: 'float', description: 'How close to get to it.', domain: [0, Infinity], optional: true, default: 3},
             'search_range': { type: 'float', description: 'How far to look for the nearest entity or block of a type.', domain: [10, 512, '[]'], optional: true, default: 64 }
         },
-        perform: runAsAction(async (agent, target, closeness, range) => {
+        perform: runAsJourney(async (agent, target, closeness, range) => {
             const bot = agent.bot;
             if (target.player) return await skills.goToPlayer(bot, target.player, closeness);
             if (target.block_type) return await skills.goToNearestBlock(bot, target.block_type, closeness, range);
