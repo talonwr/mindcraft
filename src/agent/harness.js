@@ -22,7 +22,7 @@ import { sendOutputToServer } from './mindserver_proxy.js';
 
 // the harness has its own of each of these: its own goals, memory, restarts and ways to write code
 const NOT_TOOLS = ['newAction', 'goal', 'endGoal', 'messageBot', 'clearChat', 'restart', 'stfu'];
-const GRACE_MS = 1500;      // an action that ends within this answers in the tool call itself
+const GRACE_MS = 3000;      // an action that ends within this answers in the tool call itself
 const BATCH_MS = 1200;      // events this close together go to the harness as one message
 const CHAT_BATCH_MS = 400;  // what a player said waits less
 const CHAT_LINE = 240;      // the game cuts a chat line at 256
@@ -140,7 +140,7 @@ class Harness {
             if (action.replaced && outcome.result === undefined && !outcome.error) return;
             this.event({ kind: 'action', text: this.outcome(action, number, outcome) });
         });
-        return text('Started ' + name + ' (#' + number + '). It runs in the background, and you get a message when it ends or is cut off.' + stopped);
+        return text('Started ' + name + ' (#' + number + '). It is running now, in the background: it has not finished, so do not call it again and do not wait for it. You get a message when it ends or is cut off.' + stopped);
     }
 
     outcome(action, number, { result, error }) {
@@ -278,7 +278,9 @@ class Harness {
                 if (path === '/say') {
                     if (this.token && req.headers.authorization !== 'Bearer ' + this.token) return send(401, { error: 'no' });
                     if (typeof body?.text !== 'string') return send(400, { error: 'say needs text' });
-                    await this.say(body.text, typeof body.to === 'string' && this.agent.bot.players[body.to] ? body.to : null);
+                    // a whisper to someone who has left is dropped: it is never said in the open instead
+                    if (body.to !== undefined && body.to !== null && !(typeof body.to === 'string' && this.agent.bot.players[body.to])) return send(409, { error: body.to + ' is not in the game' });
+                    await this.say(body.text, body.to ?? null);
                     return send(200, { ok: true });
                 }
                 return send(404);
