@@ -12,6 +12,68 @@ export function installReflexes(bot) {
     watchProjectiles(bot);
     watchHazards(bot);
     watchHollows(bot);
+    watchStruck(bot);
+}
+
+// (red) A hit made by reflex or in passing does not turn the bot: its yaw is the pathfinder's, and a tick of walking
+// the wrong way is a step off a bridge. The server does not ask where the bot looks for a hit either. But a player
+// watching saw it kill a zombie with its back to it. So the server alone is told that the bot looks at what it
+// hits, for a few ticks, and then where it really looks again. The bot's own yaw and pitch are never touched.
+const FACE_TICKS = 6;
+function sendLook(bot, yaw, pitch) {
+    const onGround = !!bot.entity.onGround;
+    bot._client.write('look', {
+        yaw: Math.fround((Math.PI - yaw) * 180 / Math.PI),
+        pitch: Math.fround(-pitch * 180 / Math.PI),
+        onGround,
+        flags: { onGround, hasHorizontalCollision: undefined },
+    });
+}
+
+/** Shows the bot facing a mob it is about to hit, to the server and so to whoever watches, without turning it. */
+export function faceForHit(bot, entity) {
+    try {
+        if (!bot.entity || !entity?.position || bot.vehicle) return;
+        const eye = bot.entity.position.offset(0, 1.62, 0);
+        const dx = entity.position.x - eye.x, dz = entity.position.z - eye.z;
+        const dy = entity.position.y + (entity.height ?? 1.8) * 0.8 - eye.y;
+        sendLook(bot, Math.atan2(-dx, -dz), Math.atan2(dy, Math.hypot(dx, dz)));
+        bot._face_ticks = FACE_TICKS;
+    } catch (err) { /* the hit matters, the look does not */ }
+}
+
+// (red) And the model was never told: the bot killed a zombie on its way somewhere and its mind knew nothing of
+// it. The first hit on a mob, and its death soon after a hit, go in the behaviors log, which the model reads with
+// the next thing that happens. Nothing is said in chat and nothing wakes the model for it.
+function note(bot, message) {
+    if (bot.modes) bot.modes.behavior_log += message + '\n';
+}
+
+/** For a hit made without the model's asking: puts it in the behaviors log, once for each mob (and again after a lull). */
+export function noteHit(bot, entity) {
+    if (!entity) return;
+    const struck = (bot._struck ??= new Map());
+    const now = Date.now();
+    const known = struck.get(entity.id);
+    if (known && now - known.at < 10000) { known.at = now; return; }
+    const name = String(entity.name ?? 'mob').replace(/_/g, ' ');
+    struck.set(entity.id, { name, at: now });
+    note(bot, `Hit a ${name} that came within reach, without stopping what I was doing (reflex).`);
+}
+
+function watchStruck(bot) {
+    const ended = (entity) => {
+        const hit = entity && bot._struck?.get(entity.id);
+        if (!hit) return;
+        bot._struck.delete(entity.id);
+        if (Date.now() - hit.at < 3000) note(bot, `Killed the ${hit.name} (reflex).`);
+    };
+    bot.on('entityDead', ended);
+    bot.on('entityGone', ended);
+    onTick(bot, 'face back', () => {
+        if (!bot._face_ticks || --bot._face_ticks > 0 || !bot.entity) return;
+        sendLook(bot, bot.entity.yaw, bot.entity.pitch);
+    }, { quiet: true });
 }
 
 // (z1) A reflex belongs to a mode, and is off when the mode is: the ones that answer an enemy (a fireball batted
@@ -158,7 +220,8 @@ function watchFireballs(bot) {
 // (y1a) A phantom circles high over the bot and swoops at it. It does its harm by touching the bot, and a phantom
 // that is hurt on its way in breaks off and goes back up: so whatever the bot is doing and whatever it holds, it
 // hits a phantom that comes within reach. With a sword in hand that is also how one is killed without a bow.
-// The server does not ask where the bot is looking for a hit, so nothing is turned and nothing is stopped.
+// The server does not ask where the bot is looking for a hit, so nothing is turned and nothing is stopped
+// (faceForHit shows it facing the phantom all the same).
 function watchSwoopers(bot) {
     let last_hit = 0;
     let count = 0, about = false;
@@ -183,7 +246,7 @@ function watchSwoopers(bot) {
         // a weapon hits at its full strength only when it has recovered. Nearer than two blocks the hit is made
         // anyway: weak or not, it turns the phantom away
         if (!nearest || (nearest_distance > 2.2 && now - Math.max(last_hit, bot._last_swing ?? 0) < 650)) return;
-        try { bot.attack(nearest); last_hit = bot._last_swing = now; } catch (err) { /* gone already */ }
+        try { faceForHit(bot, nearest); bot.attack(nearest); last_hit = bot._last_swing = now; noteHit(bot, nearest); } catch (err) { /* gone already */ }
     });
 }
 

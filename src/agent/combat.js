@@ -1,6 +1,7 @@
 import * as skills from './library/skills.js';
 import * as world from './library/world.js';
 import * as mc from '../utils/mcdata.js';
+import { faceForHit, noteHit } from './reflexes.js';
 import { say, execute } from './modes.js'; // (modes.js imports this file too: neither uses the other until a mode updates)
 
 // (z1) What to do about the enemies around the bot is one decision, and three modes act on it:
@@ -251,7 +252,10 @@ export async function actOnCombat(mode, agent) {
 // (y1a) the actions that are a walk to somewhere
 export const TRAVEL = ['action:goTo', 'action:moveAway', 'action:goToSurface'];
 
-/** One hit on a mob within reach, with the best weapon carried, without turning or stopping what the bot is doing. */
+/**
+ * One hit on a mob within reach, with the best weapon carried, without turning or stopping what the bot is doing.
+ * (red) Whoever watches sees it face the mob for the swing, and the model reads of the hit in its behaviors log.
+ */
 async function strike(bot, entity) {
     try {
         // the hand is left alone while the pathfinder digs or builds with it
@@ -260,6 +264,8 @@ async function strike(bot, entity) {
             const weapon = skills.bestWeapon(bot, false);
             if (weapon && bot.heldItem?.type !== weapon.type) await bot.equip(weapon, 'hand');
         }
+        faceForHit(bot, entity);
         bot.attack(entity);
+        noteHit(bot, entity);
     } catch (err) { /* the mob died or the hand was busy: there will be another chance */ }
 }
