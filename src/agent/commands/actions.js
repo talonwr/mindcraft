@@ -363,6 +363,9 @@ export const actionsList = [
             return `Mode ${mode_name} does not exist.` + modes.getDocs();
             if (modes.isOn(mode_name) === on)
             return `Mode ${mode_name} is already ${on ? 'on' : 'off'}.`;
+            // (red) the mind switched this off to get a walk through a pack, unarmed, and died there twice
+            if (mode_name === 'self_preservation' && !on && agent.harness)
+            return 'self_preservation stays on: it is what gets you away from what you cannot fight. If it keeps stopping a walk, the way is not safe yet: get a weapon, go around, or wait for day.';
             modes.setOn(mode_name, on);
             serverProxy.reportModes(modes.getList()); // kept by the MindServer: a restart starts from it
             return `Mode ${mode_name} is now ${on ? 'on' : 'off'}.`;

@@ -139,6 +139,7 @@ export const combat = {
         const enemy = near_creeper ?? world.getNearestEntityWhere(bot, entity => mc.isHostile(entity) && !skills.aloft(bot, entity) && !skills.farCube(bot, entity) && entity.name !== 'phantom'
             && (entity.name !== 'creeper' || entity.position.distanceTo(bot.entity.position) < 8), seek) ?? archer_vis;
         if (!enemy) return null;
+        await skills.shieldToOffhand(bot); // (red) the shield reflex and the creeper stand need it in the off hand
         // (from m5c) walled in, nothing reaches the bot. without a weapon, or hurt, it does not break out to fight
         // what stands outside (an enemy against the wall counts as a clear path, being within a block)
         const sheltered = skills.isSheltered(bot);

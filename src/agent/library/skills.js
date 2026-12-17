@@ -1524,15 +1524,52 @@ async function weaponInHand(bot) {
     try { await equipHighestAttack(bot); } catch (err) {/* the hand is busy: next swing */}
 }
 
+/** (red) True when there is air over the bot's head to jump into. */
+function roomToJump(bot) {
+    const above = bot.blockAt(bot.entity.position.offset(0, 2.1, 0));
+    return !above || above.boundingBox === 'empty';
+}
+
+/**
+ * (red) Whether to leave the ground now for a critical hit. Only for a blow that is still recovering (the first blow
+ * at whatever arrives is struck at once, from the ground: waiting for a fall lets it in), with the enemy near enough
+ * to be in reach when the bot comes down, and with footing on every side: a blow taken in the air throws the bot
+ * further, and off an edge.
+ */
+function critJump(bot, dist, dy, since, cooldown, jump_at, now, harmless) {
+    if (harmless || !hasMeleeWeapon(bot) || !bot.entity.onGround || bot.entity.isInWater || bot.entity.isInLava || bot.entity.isInWeb) return false;
+    if (now - jump_at < 500 || since < cooldown - 330 || since > cooldown - 120 || dist > 3.9 || Math.abs(dy) > 1.2 || !roomToJump(bot)) return false;
+    const me = bot.entity.position;
+    for (const [dx, dz] of [[1.3, 0], [-1.3, 0], [0, 1.3], [0, -1.3], [1, 1], [1, -1], [-1, 1], [-1, -1]])
+        if (!safeToStand(bot, me.offset(dx, 0, dz))) return false;
+    return true;
+}
+
+/** (red) A shield carried and not held is put in the off hand, when that hand is empty. Tried at most every 5 s. */
+export async function shieldToOffhand(bot) {
+    if (bot.supportFeature('doesntHaveOffHandSlot') || Date.now() - (bot._shield_tried ?? 0) < 5000) return false;
+    if (bot.inventory.slots[bot.getEquipmentDestSlot('off-hand')]) return false;
+    const shield = bot.inventory.items().find(item => item.name === 'shield');
+    if (!shield || bot.targetDigBlock || bot.pathfinder.isBuilding()) return false;
+    bot._shield_tried = Date.now();
+    try { await bot.equip(shield, 'off-hand'); return true; } catch (err) { return false; }
+}
+
 async function meleeFight(bot, pick, retreat_health = 0) {
     let last_eat = 0;
     let last_swing = bot._last_swing ?? 0;
     let following = null, shield_up = false, last_pos = bot.entity.position.clone(), stuck_since = 0;
+    let jump_at = 0; // (red) when the bot last left the ground for a critical hit
     const lowerShield = () => { if (shield_up) { bot.deactivateItem(); shield_up = false; } };
     const release = () => {
         for (const c of ['forward', 'back', 'left', 'right', 'jump', 'sprint']) bot.setControlState(c, false);
     };
+    if (!bot._crit_watch) { // (red) the server shows a critical hit as an effect on the one struck
+        bot._crit_watch = true; bot._crits_seen = 0;
+        bot.on('entityCriticalEffect', (entity) => { if (entity !== bot.entity && Date.now() - (bot._last_swing ?? 0) < 400 && entity.position.distanceTo(bot.entity.position) < 5) bot._crits_seen++; });
+    }
     const finish = (outcome) => {
+        if (bot._swings || bot._follow_swings) console.log(`[melee] ${outcome}: follow ${bot._follow_swings ?? 0} swings ${bot._swings}, struck falling ${bot._crit_swings ?? 0}, crits seen ${bot._crits_seen}`);
         release(); lowerShield();
         bot.shielding_creeper = false;
         if (following) { bot.pathfinder.setGoal(null); following = null; }
@@ -1663,11 +1700,25 @@ async function meleeFight(bot, pick, retreat_health = 0) {
                     following = target;
                 }
                 lowerShield();
-                if (dist <= 3.2 && Math.abs(dy) <= 2.5 && now - last_swing >= swingCooldown(bot)) {
+                // (red) the critical hit here too (see below): the pathfinder has the keys, and a jump pressed
+                // between two of its ticks is taken on the next
+                const cooldown = swingCooldown(bot);
+                const since = now - last_swing;
+                const ground = bot.entity.onGround;
+                const can_crit = true;
+                if (critJump(bot, dist, dy, since, cooldown, jump_at, now, harmless)) jump_at = now;
+                if (now - jump_at < 120) bot.setControlState('jump', true);
+                if (now - jump_at < 600) bot.setControlState('sprint', false);
+                const falling = !ground && bot.entity.velocity.y < -0.08;
+                const rising = now - jump_at < 550 && !falling && dist > 2.2; // the fall is waited for, but not with the enemy in the bot's face
+                if (dist <= 3.2 && Math.abs(dy) <= 2.5 && since >= cooldown && (falling || !rising)) {
                     await weaponInHand(bot);
                     await bot.lookAt(target.position.offset(0, (target.height ?? 1.8) * 0.8, 0), true);
+                    if (process.env.CRIT_DEBUG) console.log(`[crit] follow hit ${target.name} d${dist.toFixed(1)} ground ${ground} vy ${bot.entity.velocity.y.toFixed(2)} jump_ago ${now - jump_at} since ${since} can ${can_crit} sprint ${bot.getControlState('sprint')}`);
                     bot.attack(target);
                     last_swing = bot._last_swing = Date.now();
+                    bot._follow_swings = (bot._follow_swings ?? 0) + 1;
+                    if (falling) bot._crit_swings = (bot._crit_swings ?? 0) + 1;
                 }
             }
             else {
@@ -1721,11 +1772,27 @@ async function meleeFight(bot, pick, retreat_health = 0) {
                 // hop over a low step in the way
                 const moved = me.distanceTo(last_pos) > 0.05;
                 if (forward && !moved) { if (!stuck_since) stuck_since = now; } else stuck_since = 0;
-                bot.setControlState('jump', !!(forward && stuck_since && now - stuck_since > 250));
-                if (dist <= 3.1 && now - last_swing >= swingCooldown(bot)) {
+                // (red) critical hits: a blow struck while falling, not at a sprint, on a recovered weapon does half
+                // as much again. A jump is 12 ticks, its top at 6: the bot leaves the ground some 300 ms before
+                // the weapon has recovered, so that it is coming down as the blow is due, and the blow waits for
+                // the fall. Not in water, not under a low roof, not at an animal, not with a fist (nothing to gain)
+                const cooldown = swingCooldown(bot);
+                const since = now - last_swing;
+                const ground = bot.entity.onGround;
+                const can_crit = true;
+                if (critJump(bot, dist, dy, since, cooldown, jump_at, now, harmless)) jump_at = now;
+                const hop = now - jump_at < 120;
+                bot.setControlState('jump', hop || !!(forward && stuck_since && now - stuck_since > 250));
+                const falling = !ground && bot.entity.velocity.y < -0.08;
+                const rising = now - jump_at < 550 && !falling && dist > 2.2; // a jump is on and its fall still to come (not waited for with the enemy in the bot's face)
+                if (dist <= 3.1 && since >= cooldown && (falling || !rising)) {
                     await weaponInHand(bot);
+                    if (falling) bot.setControlState('sprint', false);
+                    if (process.env.CRIT_DEBUG) console.log(`[crit] hit ${target.name} d${dist.toFixed(1)} ground ${ground} vy ${bot.entity.velocity.y.toFixed(2)} jump_ago ${now - jump_at} since ${since} can ${can_crit} room ${roomToJump(bot)} water ${bot.entity.isInWater}`);
                     bot.attack(target);
                     last_swing = bot._last_swing = Date.now();
+                    if (falling) bot._crit_swings = (bot._crit_swings ?? 0) + 1;
+                    bot._swings = (bot._swings ?? 0) + 1;
                 }
             }
             last_pos = me.clone();
@@ -2679,6 +2746,10 @@ export async function pickupNearbyItems(bot) {
     let nearestItem = getNearestItem(bot);
     let pickedUp = 0;
     while (nearestItem && !bot.interrupt_code) {
+        if (itemAmongEnemies(bot, nearestItem)) { // (red)
+            log(bot, `Left the items: monsters are too near to fetch them.`);
+            return false;
+        }
         // only what can be walked to: goToGoal digs when there is no other way, and a drop is not worth a hole
         if (!await world.isClearPath(bot, nearestItem)) {
             out_of_reach.add(nearestItem.id);
@@ -5122,10 +5193,19 @@ export async function followPlayer(bot, username, distance=4, seconds=-1) {
  * (y2b) not one that was gone for in the last two minutes: when the nearest could not be had (it lay on a
  * ledge), it was the nearest for ever and the others beside it were never looked at
  */
+/** (red) True when fetching this item would take a bot that should not fight (no weapon, or under 12 health) to within 10 blocks of a hostile. */
+export function itemAmongEnemies(bot, item) {
+    if (hasMeleeWeapon(bot) && bot.health >= 12) return false;
+    const near = (pos) => Object.values(bot.entities).some(e => e !== bot.entity && e.isValid !== false && mc.isHostile(e) && e.position.distanceTo(pos) < 10);
+    return near(item.position) || near(bot.entity.position);
+}
+
 export async function itemToCollect(bot, memory, wait = 2) {
     const tried = memory.tried ?? (memory.tried = new Map());
     if (tried.size > 200) tried.clear();
     const item = world.getNearestEntityWhere(bot, entity => entity.name === 'item' && Date.now() - (tried.get(entity.id) ?? 0) > 120000, 8);
+    // (red) not into a pack: with nothing to fight with, or hurt, what lies among monsters is left until they are gone
+    if (item && itemAmongEnemies(bot, item)) { memory.noticed_at = -1; return null; }
     if (item && item !== memory.prev_item && await world.isClearPath(bot, item) && bot.inventory.emptySlotCount() > 1) {
         if (memory.noticed_at === undefined || memory.noticed_at === -1) memory.noticed_at = Date.now();
         if (Date.now() - memory.noticed_at > wait * 1000) {
