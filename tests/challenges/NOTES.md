@@ -346,3 +346,13 @@ half the time, damage 1 to 6 a run against 25 to 36. Combat (5 runs a course) an
 - The cell at x 4895 fails to build in every run with 8 bots ("That position is not loaded"): the rig, not the bot.
 - Not done: a sidestep from arrows at a run (damage past six skeletons is 4 to 9 with or without the change).
 
+
+## 17 Dec 2026, Red: what play showed that the courses did not
+
+- `threatCostAt` was given a block with no position (an unloaded chunk, reached by a search on a walk of 480 blocks)
+  and the throw, inside the pathfinder's tick, ended the agent's process. No course is that long. Guarded.
+- `grabDrops` (skills.js; called by goTo to a position): things lying within 7 blocks of where the bot was sent are
+  fetched at a run, by the keys in water, with `bot.dashing` holding combat.js to its running rules. Seen in play:
+  a bot with empty hands a block from its pile in a river, driven off by drowned for 90 s. A course for it
+  (items afloat, two drowned) passed on base 6 of 6, so it was not kept: the pile in play had drifted.
+
