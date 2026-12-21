@@ -55,6 +55,18 @@ export function mobNbt(mob) {
     return `{${parts.join(',')}}`;
 }
 
+/** n mobs of a kind spread round RED between two distances, never two within gap blocks of each other (a pack
+ * summoned on top of itself pushes, suffocates and falls out of the arena: horde20 was a clump, cleared in 1.3 s). */
+function spread(random, n, type, rmin, rmax, gap, extra = {}) {
+    const out = [];
+    for (let tries = 0; out.length < n && tries < 4000; tries++) {
+        const at = polar(rmin + random() * (rmax - rmin), random() * 360);
+        if (out.some(m => Math.hypot(m.at[0] - at[0], m.at[1] - at[1]) < gap)) continue;
+        out.push({ type, at, ...extra });
+    }
+    return out;
+}
+
 const zombies = (random, n, babies) => [...ring(random, n - babies, 'zombie', 11, 17), ...ring(random, babies, 'zombie', 11, 17, { baby: true })];
 
 // scenario: title, timeout (s), mobs(random) => [{type, at:[dx,dz], dy?, baby?, held?, nbt?}], golem (an iron golem
@@ -62,7 +74,8 @@ const zombies = (random, n, babies) => [...ring(random, n - babies, 'zombie', 11
 export const SCENARIOS = {
     horde5: { title: 'Zombie horde x5 (1 baby)', timeout: 90, mobs: (r) => zombies(r, 5, 1) },
     horde10: { title: 'Zombie horde x10 (3 babies)', timeout: 120, mobs: (r) => zombies(r, 10, 3) },
-    horde20: { title: 'Zombie horde x20 (6 babies)', timeout: 180, mobs: (r) => zombies(r, 20, 6) },
+    horde20: { title: 'Zombie horde x20 (6 babies), spread 2+ blocks apart over 10-19', timeout: 180,
+        mobs: (r) => spread(r, 20, 'zombie', 10, 19, 2.2).map((m, i) => (i < 6 ? { ...m, baby: true } : m)) },
     skeleton_ring: {
         title: 'Skeleton ring x20', timeout: 180,
         mobs: () => Array.from({ length: 20 }, (_, i) => ({ type: 'skeleton', at: polar(15, i * 18) })),

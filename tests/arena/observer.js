@@ -71,7 +71,8 @@ export class Observer {
         this.bot._client.on('damage_event', (packet) => this.onDamage(packet));
         this.bot.on('messagestr', (text) => {
             if (!this.stats) return;
-            if (text.startsWith(CONFIG.bot_name + ' ') && !text.startsWith(`${CONFIG.bot_name} joined`) && !text.startsWith(`${CONFIG.bot_name} left`))
+            // a death message starts with the name; joins, leaves and advancements do too, and are not deaths
+            if (text.startsWith(CONFIG.bot_name + ' ') && !/^\S+ (joined|left) the game|has (made the advancement|completed the challenge|reached the goal)/.test(text))
                 this.stats.death_messages.push(text);
         });
     }
@@ -156,20 +157,31 @@ export class Observer {
     }
 
     /**
-     * Puts the camera a little behind and above RED, circling slowly round him, looking at him. Called about
-     * 15 times a second while recording. focus: where to look when RED is not seen (the arena's centre).
+     * Puts the camera above RED and a little off, looking at him, about 15 times a second while recording. Near the
+     * middle of the arena it circles him slowly; out towards a wall it swings round to the arena's side of him,
+     * so the wall never stands between the camera and the fight. focus: the arena's centre, looked at when RED is
+     * not seen. half: how far the floor runs from the centre.
      */
-    moveCamera(focus, t) {
+    moveCamera(focus, t, half = 20) {
         const red = this.red();
         const target = red ? red.position.offset(0, 1, 0) : focus;
-        if (!this.cam) this.cam = { x: target.x, y: target.y, z: target.z };
+        if (!this.cam) this.cam = { x: target.x, y: target.y, z: target.z, angle: 0 };
         const k = 0.12; // smoothing: the camera follows, it does not jerk with every step
         this.cam.x += (target.x - this.cam.x) * k;
         this.cam.y += (target.y - this.cam.y) * k;
         this.cam.z += (target.z - this.cam.z) * k;
-        const angle = t * 0.12; // radians a second
-        const dist = 13, height = 9;
-        const pos = { x: this.cam.x + dist * Math.sin(angle), y: this.cam.y + height - 1.62 + LIFT, z: this.cam.z + dist * Math.cos(angle) };
+        const off_centre = Math.hypot(this.cam.x - focus.x, this.cam.z - focus.z);
+        const inward = Math.atan2(focus.x - this.cam.x, focus.z - this.cam.z);
+        const orbit = t * 0.12; // radians a second
+        const blend = Math.min(1, Math.max(0, (off_centre - 4) / 6)); // 0 near the middle, 1 from 10 blocks out
+        const want = orbit + blend * Math.atan2(Math.sin(inward - orbit), Math.cos(inward - orbit));
+        const turn = Math.atan2(Math.sin(want - this.cam.angle), Math.cos(want - this.cam.angle));
+        this.cam.angle += turn * 0.08;
+        const dist = 12, height = 10, edge = half - 0.5;
+        let px = this.cam.x + dist * Math.sin(this.cam.angle), pz = this.cam.z + dist * Math.cos(this.cam.angle);
+        px = Math.max(focus.x - edge, Math.min(px, focus.x + edge));
+        pz = Math.max(focus.z - edge, Math.min(pz, focus.z + edge));
+        const pos = { x: px, y: this.cam.y + height - 1.62 + LIFT, z: pz };
         const dx = this.cam.x - pos.x, dy = this.cam.y + LIFT - (pos.y + 1.62), dz = this.cam.z - pos.z;
         const yaw = Math.atan2(-dx, -dz);
         const pitch = Math.atan2(dy, Math.hypot(dx, dz));
