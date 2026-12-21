@@ -79,7 +79,8 @@ const HH = harnessHash();
 function pushCode(w) {
     // the worker's checkout must accept a push (receive.denyCurrentBranch updateInstead or a detached checkout)
     execFileSync('git', ['push', '-f', `${w.ssh}:${w.dir}`, `HEAD:refs/heads/coord-run`], { cwd: repo, stdio: 'pipe' });
-    ssh(w, `cd ${w.dir} && git checkout -q --detach ${COMMIT} && (test -d node_modules || npm ci --silent)`, { timeout: 600000 });
+    // (phase 2b) a validation run with --rehash leaves harness.lock changed in the worker's tree: put it back first
+    ssh(w, `cd ${w.dir} && git checkout -q -- tests/arena/harness.lock 2>/dev/null; git checkout -q --detach ${COMMIT} && (test -d node_modules || npm ci --silent)`, { timeout: 600000 });
     const hh = ssh(w, `cd ${w.dir} && ${nodeOf(w)} -e "import('./tests/arena/suite.js').then(m=>console.log(m.harnessHash()))"`);
     if (hh !== HH) throw new Error(`${w.name}: harness_hash ${hh} != ${HH}`);
     // the batch's settings file travels with the commit; nothing else is copied
@@ -109,7 +110,7 @@ function startChunk(w, c) {
         `(${env} nohup ${nodeOf(w)} tests/arena/bulk.js --batch ${argv.batch} --stage ${argv.stage} --only-file ${f} --workers ${w.arenas} --time-scale ${argv['time-scale']} ` +
         `--repeats ${repeats} --plan-size ${ids.length * repeats}${argv.kind ? ` --kind ${argv.kind}` : ''}${argv.rehash ? ' --rehash' : ''}${argv.note ? ` --note '${String(argv.note).replace(/'/g, '')}'` : ''} ` +
         `> ${resDir(w)}/coord-${w.name}.log 2>&1 & echo $! > ${resDir(w)}/coord.pid) && sleep 1 && ` +
-        (w.gate === 'idle' ? `(nohup caffeinate -i -w $(cat ${resDir(w)}/coord.pid) >/dev/null 2>&1 &) ; true` : 'true'), { timeout: 240000 });
+        `(nohup caffeinate -i -w $(cat ${resDir(w)}/coord.pid) >/dev/null 2>&1 &) ; true`, { timeout: 240000 }); // no idle sleep while (only while) the chunk runs
     log(`${w.name}: chunk ${c.n} (${c.ids.length} trials x ${repeats}) started, ${w.arenas} arenas`);
 }
 
