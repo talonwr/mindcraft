@@ -103,14 +103,14 @@ function stopWorker(w, why) {
     ssh(w, `cd ${w.dir} && pkill -TERM -f "tests/arena/bulk.js" ; sleep 3; pkill -f "tests/arena/run.js"; pkill -f "caffeinate -i -w"; ARENA_HOME=${w.home} tests/arena/server.sh cleanup >/dev/null 2>&1; true`, { ok: true, timeout: 90000 });
 }
 function startChunk(w, c) {
-    const f = `${resDir(w)}/chunk-${c.n}.txt`;
+    const f = `${resDir(w)}/chunk-${c.n}.txt`, rel = `tests/arena/results/${argv.batch}`; // (phase 2b) after the cd: paths from the checkout
     ssh(w, `mkdir -p ${resDir(w)} && printf '%s\\n' ${c.ids.map(x => `'${x}'`).join(' ')} > ${f}`);
     const env = `ARENA_HOME=${w.home}`;
     ssh(w, `cd ${w.dir} && (${env} tests/arena/server.sh status | grep -q running || ${env} tests/arena/server.sh start >/dev/null 2>&1) && ` +
-        `(${env} nohup ${nodeOf(w)} tests/arena/bulk.js --batch ${argv.batch} --stage ${argv.stage} --only-file ${f} --workers ${w.arenas} --time-scale ${argv['time-scale']} ` +
+        `(${env} nohup ${nodeOf(w)} tests/arena/bulk.js --batch ${argv.batch} --stage ${argv.stage} --only-file ${rel}/chunk-${c.n}.txt --workers ${w.arenas} --time-scale ${argv['time-scale']} ` +
         `--repeats ${repeats} --plan-size ${ids.length * repeats}${argv.kind ? ` --kind ${argv.kind}` : ''}${argv.rehash ? ' --rehash' : ''}${argv.note ? ` --note '${String(argv.note).replace(/'/g, '')}'` : ''} ` +
-        `> ${resDir(w)}/coord-${w.name}.log 2>&1 & echo $! > ${resDir(w)}/coord.pid) && sleep 1 && ` +
-        `(nohup caffeinate -i -w $(cat ${resDir(w)}/coord.pid) >/dev/null 2>&1 &) ; true`, { timeout: 240000 }); // no idle sleep while (only while) the chunk runs
+        `>> ${rel}/coord-${w.name}.log 2>&1 & echo $! > ${rel}/coord.pid) && sleep 1 && ` +
+        `(nohup caffeinate -i -w $(cat ${rel}/coord.pid) >/dev/null 2>&1 &) ; true`, { timeout: 240000 }); // no idle sleep while (only while) the chunk runs
     log(`${w.name}: chunk ${c.n} (${c.ids.length} trials x ${repeats}) started, ${w.arenas} arenas`);
 }
 
