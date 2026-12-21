@@ -1422,7 +1422,9 @@ export async function towerFight(bot) {
     }
     const top = bot.entity.position.y;
     await equipHighestAttack(bot);
-    const cooldown = bot.heldItem?.name?.endsWith('_axe') ? 1050 : 650;
+    // (arena) the weapon in the hand sets the pace: a fist recovers in a quarter second, and swung at a sword's pace
+    // it did a third of the damage it could (no gear, horde10: 0 kills in 120 s from the top)
+    const cooldown = swingCooldown(bot);
     const began = Date.now();
     let quiet_since = 0, last_swing = 0, last_health = bot.health, hits = 0, last_eat = 0;
     while (Date.now() - began < 90000) {
