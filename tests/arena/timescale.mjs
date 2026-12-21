@@ -56,6 +56,8 @@ if (N > 0 && N !== 1) {
     const stats = { rate: N, samples: 0 };
     globalThis.__redClock = {
         scale: N, stats, game, get rate() { return rate; },
+        // (phase 2b) the harness's own deadlines (joins, command timeouts, reset waits) stay on the real clock
+        realNow, realSleep: (ms) => new Promise(r => st(r, ms)),
         attach(bot) {
             if (!bot?._client || attached) return; attached = true;
             bot._client.on('update_time', (p) => {
@@ -76,7 +78,8 @@ if (N > 0 && N !== 1) {
         },
     };
 } else {
-    globalThis.__redClock = { scale: 1, attach() {}, get rate() { return 1; } };
+    globalThis.__redClock = { scale: 1, attach() {}, get rate() { return 1; },
+        realNow: () => Date.now(), realSleep: (ms) => new Promise(r => setTimeout(r, ms)) };
 }
 
 // (climb phase 2) mineflayer 4.39 never sends client_tick_end (1.21.2+; PrismarineJS/mineflayer PR #4128, issue

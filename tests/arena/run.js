@@ -46,7 +46,9 @@ const argv = yargs(hideBin(process.argv))
     .option('batch', { type: 'string', describe: '(climb) the batch name written into each trial line' })
     .strict().parse();
 
-const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+// (phase 2b) the runner's waits (reset, kit, death message, the 250 ms poll) are on the real clock under a time
+// scale; only the fight's own cap (SUITE.time_limit_s: 5 minutes) is game time (Date.now, on the server's ticks)
+const sleep = (ms) => (globalThis.__redClock?.realSleep ?? ((t) => new Promise(r => setTimeout(r, t))))(ms);
 const round1 = (v) => Math.round(v * 10) / 10;
 const suite = argv.suite ? SUITES[argv.suite] : null;
 if (argv.suite && !suite) throw new Error(`no suite ${argv.suite}`);
@@ -159,24 +161,25 @@ async function shutdown(code) {
     if (stopping) return;
     stopping = true;
     try { await run(`kill @e[type=!player,${box}]`); } catch { /* server gone */ }
-    await agent.stop();
-    await companion?.stop();
-    await observer.stop();
-    rcon.close();
+    try { await agent.stop(); } catch { /* */ }
+    try { await companion?.stop(); } catch { /* not made yet */ }
+    try { await observer.stop(); } catch { /* */ }
+    try { rcon.close(); } catch { /* */ }
     process.exit(code);
 }
 process.on('SIGINT', () => shutdown(130));
 process.on('SIGTERM', () => shutdown(143));
+process.on('unhandledRejection', (err) => { console.error(err); shutdown(1); }); // (phase 2b) never leave the bot behind
 
 await run(`kill @e[type=!player,${box}]`);
 await buildArena();
 if (!SLOT) await run(`setworldspawn ${ARENA.lobby.join(' ')}`);
 await run(`forceload add ${CX - H - 2} ${CZ - H - 2} ${CX + H + 2} ${CZ + H + 2}`).catch(() => {});
 console.log(`Starting ${R} (mock model, live modes) and ${CONFIG.cam_name}...`);
-await agent.start();
-await observer.start();
+// (phase 2b) a start that fails stops what it started (it used to leave main.js holding the MindServer port)
+try { await agent.start(); await observer.start(); } catch (err) { console.error(err); await shutdown(1); }
 const companion = PLAN?.some(p => p.companion !== 'none') ? new Companion({ host: CONFIG.host, port: CONFIG.port, username: C }) : null;
-if (companion) { await companion.start(); observer.companion = C; }
+if (companion) { try { await companion.start(); } catch (err) { console.error(err); await shutdown(1); } observer.companion = C; }
 const parkCompanion = async () => { if (!companion) return; companion.end(); await run(`gamemode spectator ${C}`); await run(`tp ${C} ${LOBBY[0]} ${LOBBY[1] + 30} ${LOBBY[2]}`); };
 await parkCompanion();
 await run(`gamemode spectator ${CONFIG.cam_name}`);

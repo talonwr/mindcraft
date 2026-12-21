@@ -40,6 +40,7 @@ const argv = yargs(hideBin(process.argv))
     .option('max-time', { type: 'number', default: 90 })
     .option('minutes', { type: 'number', describe: 'stop the runners after this long (a fight under way is lost)' })
     .option('time-scale', { type: 'number', default: 1, describe: 'game clock N x real time (server /tick rate 20N, bots on a scaled clock); every runner on the server must use the same' })
+    .option('kind', { type: 'string', describe: '(phase 2b) meta.kind: "test" for validation batches (the dashboard leaves them out)' })
     .option('first-slot', { type: 'number', default: 1 })
     .option('set', { type: 'array', default: [], describe: 'KEY=VALUE environment for the bots (a candidate switched on by a variable)' })
     .strict().parse();
@@ -91,7 +92,7 @@ if (argv.stage) { // ---- (climb) a batch: settings file, harness check, seeds, 
     writeFileSync(mf, JSON.stringify({ batch: argv.batch, note: argv.note || bdoc.note || old.note || '', created: old.created ?? new Date().toISOString(), stage,
         git_commit: git('rev-parse --short HEAD') + (git('status --porcelain -- src') ? '+dirty' : ''), code_hash: codeHash(settings), settings,
         suite_version: SUITE.suite_version, harness_hash: hh, repeats: argv.stage === 'full' ? repeats : (old.repeats ?? repeats), time_scale: argv['time-scale'],
-        plan_size: plan.length, workers: argv.workers }, null, 1));
+        plan_size: plan.length, workers: argv.workers, ...(argv.kind ?? old.kind ? { kind: argv.kind ?? old.kind } : {}) }, null, 1));
     console.log(`batch ${argv.batch}: stage ${argv.stage}${argv.exam ? ' (exam)' : ''}, ${plan.length} trials planned, harness ${hh}`);
 }
 const out = path.resolve(argv.out ?? path.join(here, 'results', argv.batch, 'fights.jsonl'));
@@ -105,7 +106,7 @@ const lines = () => existsSync(out) ? readFileSync(out, 'utf8').split('\n').filt
 const before = lines().length;
 const t0 = Date.now();
 const name = argv.batch ? `${argv.batch}/runners` : `bulk-${argv.label || 'run'}-${new Date().toISOString().replace(/[:.]/g, '-').substring(0, 19)}`;
-const kids = [];
+const kids = [], fails = [], total_fails = [], gave_up = [];
 let stopping = false;
 // a runner that dies before its share is done (killed, a bot that dropped out) is started again: it resumes from
 // its own runs.jsonl, so nothing is run twice
@@ -118,8 +119,15 @@ function startWorker(i) {
     const log = openSync(path.join(here, 'results', name, `w${slot}`, 'runner.log'), 'a');
     const kid = spawn(process.execPath, args, { stdio: ['ignore', log, log] });
     kids[i] = kid;
+    const started = Date.now();
+    // (phase 2b) never retry forever: a runner that fails 3 times in a row inside 3 minutes, or 12 times in all, is
+    // given up (its share is left for a rerun, which resumes)
     return new Promise(resolve => kid.on('exit', (code) => {
-        if (code !== 0 && !stopping) { console.log(`runner ${slot} exited (${code}), starting it again`); setTimeout(() => startWorker(i).then(resolve), 5000); }
+        if (code !== 0 && !stopping) {
+            fails[i] = Date.now() - started < 180000 ? (fails[i] ?? 0) + 1 : 1; total_fails[i] = (total_fails[i] ?? 0) + 1;
+            if (fails[i] >= 3 || total_fails[i] >= 12) { console.log(`runner ${slot} exited (${code}): given up after ${total_fails[i]} failures`); gave_up.push(slot); return resolve(); }
+            console.log(`runner ${slot} exited (${code}), starting it again`); setTimeout(() => startWorker(i).then(resolve), 5000);
+        }
         else resolve();
     }));
 }
@@ -132,12 +140,12 @@ for (let i = 0; i < argv.workers; i++) {
 // backed off when the server cannot keep up. The bots' clocks follow the ticks the server actually runs
 // (timescale.mjs), so the pacer changes speed, never the fight.
 const pace = { rates: [], mspt: [] };
-let pacer = null;
+let pacer = null, pacerRcon = null;
 if (argv['time-scale'] !== 1) {
     const { Rcon } = await import('../challenges/lib/rcon.js');
     const { CONFIG } = await import('./config.js');
     const rc = new Rcon(CONFIG.host, CONFIG.rcon_port, CONFIG.rcon_password);
-    await rc.connect();
+    await rc.connect(); pacerRcon = rc;
     const maxRate = 20 * argv['time-scale'];
     let r = maxRate;
     await rc.run(`tick rate ${r}`);
@@ -172,7 +180,7 @@ const hours = (Date.now() - t0) / 3600000;
 console.log(`\n${mine.length} fights in ${(hours * 60).toFixed(1)} min with ${argv.workers} arenas: ${Math.round(mine.length / hours)} fights/hour`);
 if (!PLAN_FILE) console.log(summarizeCI(mine, `Bulk ${name}`));
 writeFileSync(metaFile, JSON.stringify({ ...JSON.parse(readFileSync(metaFile, 'utf8')), finished: new Date().toISOString(), fights: lines().length,
-    fights_per_hour: Math.round(mine.length / hours),
+    fights_per_hour: Math.round(mine.length / hours), runners_given_up: gave_up,
     ...(pace.rates.length ? { tick_rate_mean: Math.round(pace.rates.reduce((a, b) => a + b, 0) / pace.rates.length), mspt_mean: +(pace.mspt.reduce((a, b) => a + b, 0) / pace.mspt.length).toFixed(2) } : {}) }, null, 1));
-if (pacer) clearInterval(pacer);
-process.exit(0); // (the --minutes timer would keep it alive)
+if (pacer) { clearInterval(pacer); try { await pacerRcon.run('tick rate 20'); pacerRcon.close?.(); } catch (e) {} } // (phase 2b) the server back at 20 TPS
+process.exit(gave_up.length === argv.workers ? 2 : 0); // (the --minutes timer would keep it alive); 2: every runner failed

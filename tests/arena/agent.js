@@ -2,13 +2,21 @@
 // the live RED (mindcraft-run/red.json on the Mini, copied into red_modes.json). Nothing is ever commanded
 // during a fight, so what is measured is the fighting code: modes.js, combat.js, reflexes.js and skills.js.
 
-import { spawn } from 'child_process';
+import { spawn, execSync } from 'child_process';
 import { io } from 'socket.io-client';
-import { mkdirSync, writeFileSync, openSync, closeSync, readFileSync } from 'fs';
+import { mkdirSync, writeFileSync, openSync, closeSync, readFileSync, existsSync } from 'fs';
+import net from 'net';
 import path from 'path';
 import { CONFIG, here, repo_root } from './config.js';
 
-const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+// (phase 2b) every wait here is on the real clock, also under a time scale (timescale.mjs): joins and command
+// replies are network time, not game time (at 5x the old 150 s join deadline was 30 s real)
+const realNow = () => (globalThis.__redClock?.realNow ?? Date.now)();
+const sleep = (ms) => (globalThis.__redClock?.realSleep ?? ((t) => new Promise(r => setTimeout(r, t))))(ms);
+const portFree = (port) => new Promise((resolve) => {
+    const s = net.createServer().once('error', () => resolve(false)).once('listening', () => s.close(() => resolve(true)));
+    s.listen(port);
+});
 export const RED_MODES = JSON.parse(readFileSync(path.join(here, 'red_modes.json'), 'utf8')).modes;
 
 export class Agent {
@@ -34,6 +42,19 @@ export class Agent {
             code_timeout_mins: -1, log_all_prompts: false, blocked_actions: [], show_command_syntax: 'none',
             spawn_timeout: 120,
         };
+        // (phase 2b) the port clash at 5x: a runner that died before (its join deadline) left its main.js (its own
+        // process group) holding this slot's MindServer port, and every restart then died on EADDRINUSE. Take down
+        // the group recorded for this slot, and wait for the port, before starting another.
+        const pgid_path = path.join(CONFIG.home, CONFIG.pgid_file ?? 'agent.pgid');
+        if (existsSync(pgid_path)) {
+            const old = Number(readFileSync(pgid_path, 'utf8'));
+            // only if that group is still mindcraft's (a pid can be reused)
+            let ours = false;
+            try { ours = execSync('ps -axo pgid=,command=').toString().split('\n').some(l => Number(l.trim().split(/\s+/)[0]) === old && /main\.js|init_agent\.js/.test(l)); } catch { /* */ }
+            if (old > 1 && ours) { for (const sig of ['SIGTERM', 'SIGKILL']) { try { process.kill(-old, sig); } catch { /* gone */ } await sleep(1000); } }
+        }
+        for (let i = 0; i < 20 && !(await portFree(CONFIG.mindserver_port)); i++) await sleep(1000);
+        if (!(await portFree(CONFIG.mindserver_port))) throw new Error(`MindServer port ${CONFIG.mindserver_port} still in use (not ours: see lsof -i :${CONFIG.mindserver_port})`);
         this.log_path = path.join(this.out_dir, 'agent.log');
         const log = openSync(this.log_path, 'w');
         // its own process group, so stop() takes the agent process main.js starts along with it
@@ -47,8 +68,8 @@ export class Agent {
         this.process.on('exit', () => { this.exited = true; });
         this.socket = io(`http://localhost:${CONFIG.mindserver_port}`, { reconnectionDelay: 500 });
         this.socket.on('agents-status', (agents) => { for (const a of agents) this.status[a.name] = a; });
-        const deadline = Date.now() + 150000;
-        while (Date.now() < deadline && !this.exited && !this.inGame()) await sleep(500);
+        const deadline = realNow() + 150000;
+        while (realNow() < deadline && !this.exited && !this.inGame()) await sleep(500);
         if (!this.inGame()) throw new Error(`${this.name} did not join. See ${this.log_path}`);
     }
 
@@ -66,7 +87,7 @@ export class Agent {
         return new Promise((resolve) => {
             if (!this.inGame()) return resolve({ error: 'not in game' });
             this.socket.emit('run-command', this.name, { name, params, from: 'arena' }, (res) => resolve(res ?? {}));
-            setTimeout(() => resolve({ error: 'timeout' }), 15000);
+            sleep(15000).then(() => resolve({ error: 'timeout' }));
         });
     }
 
