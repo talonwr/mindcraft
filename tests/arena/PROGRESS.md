@@ -135,3 +135,55 @@ them yet (kiting distance, strafing, break line of sight, charge archers, engage
   meta.json rewritten at the end). Syntax-checked only; never run. mbp14 not provisioned (~/red-arena absent; Talon
   was using it: idle 108 s at 15:36). These change locked files: harness_hash will change (--rehash) when merged.
 - Not done: reference batch at stage full; moving the fight code into src/agent/fight/.
+
+## Climb phase 2b (2026-12-21, merged into combat-climb)
+
+### 2a's "RED<k> did not join" at 5x: two causes
+1. **Wrong node.** 2a launched with `/opt/homebrew/bin/node` (node 24 on mbp-boss). node_modules' `gl` is built for
+   node 22 (ABI 127): RED's agent process dies with ERR_INTERNAL_ASSERTION loading prismarine-viewer ->
+   node-canvas-webgl, right after "MC server found". server.sh and every earlier run used `/opt/homebrew/opt/node@22`.
+   Every launch (coord.js, scripts) now uses node@22 by absolute path.
+2. **The port clash that followed.** `await agent.start()` sat outside run.js's try: a failed join exited the runner
+   without stopping RED's main.js (its own process group), which kept the slot's MindServer port (813k); bulk.js
+   restarted the runner and every new main.js died on EADDRINUSE, within seconds. Fixed: a failed start (RED,
+   watcher, companion) or any unhandled error shuts the runner down; before a start agent.js kills the process group
+   recorded for its slot (only if it is still main.js / init_agent.js) and waits for the port; bulk.js gives a
+   runner up after 3 failures inside 3 minutes or 12 in all (no endless restarts).
+Also: the harness's own waits are on the real clock under a scale (join 150 s, command reply 15 s, reset / kit /
+death-message / poll waits); the fight cap stays 5 minutes of **game** time; bulk.js sets the server back to 20 TPS
+at the end; `--kind test` marks validation batches (meta.kind).
+
+### Time-scale validation (mbp-boss, 6 arenas, same seeds as the 1x runs)
+Check A (seed set ts1x: horde10 iron, horde20 diamond, skeleton_ring diamond, creeper_skeleton iron; open, blocks,
+no companion; 4 seeds = 16 fights). 1x = results/ts1x (phase 1, 2026-12-21 14:59, still on disk: same code at 1x).
+| speed | survived | kills | dmg taken | horde10 | horde20 | ring (surv, kills) | creeper | fights/h (16-fight run) | tick rate / MSPT |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1x | 14/16 | 161/208 | 224 | ccct 7.5 | cccc 20 | ddtt 2/4, 11.3 | cccc | 89 | 20 |
+| 2x | 12/16 | 170/208 | 200 | cccc 10 | cccc 20 | dddd 0/4, 10.5 | cccc | 528 | 40 / 7.2 |
+| 5x | 15/16 | 170/208 | 122 | ccct 7.5 | cccc 20 | cctd 3/4, 13.0 | cccc | 352 | 100 / 2.3 |
+| 10x | 16/16 | 176/208 | 141 | ccct 7.5 | cccc 20 | tttt 4/4, 15.0 | cccc | 687 | 200 / 1.9 |
+| 15x | 12/16 | 145/208 | 166 | ccdt 6.3 | cccc 20 | ddtt 2/4, 8.8 | cdcc | 912 | 300 / 1.3 |
+| 20x | 14/16 | 138/208 | 159 | cctc 7.5 | cccc 20 | ddtt 2/4, 5.8 (dealt 75 vs 178) | cccc | 1105 | 400 / 1.1 |
+Fight lengths in game seconds match 1x at every speed (horde20 44-46 s, creeper 19-25 s, horde10 95-102 s).
+
+Check B (seed set tsx: skeleton_ring diamond + horde10 iron with the novice and the skilled companion; 4 seeds = 12):
+| speed | ring (surv, kills) | novice: RED / companion survived, companion dmg | skilled: RED / companion survived, companion dmg | RED hit companion |
+| --- | --- | --- | --- | --- |
+| 1x | ttdt 3/4, 9.0 | 4/4 / 1/4, 32.5 | 4/4 / 3/4, 17.0 | 0 |
+| 5x | see tsx5x (dt + 2 more) | 4/4 / 1/4, 31.9 | 4/4 / 3/4, 14.9 | 0 |
+| 10x | dttt 3/4, 4.3 | 4/4 / 1/4, 31.9 | 4/4 / 3/4, 15.4 | 0 |
+
+**Verdict: 10x is the default** (workers.json time_scale 10). At 5x and 10x the zombie, creeper and companion cells
+match 1x (the same outcome pattern seed for seed in horde10, the same companion survival, companion damage within
+2 points). 15x and 20x do not: deaths in cells that never die at 1x (horde10, creeper at 15x), and at 20x the ring
+kills fall to half (5.8 vs 11.3, damage dealt 75 vs 178). The ring is the noisy cell: over 8 seeds 10x kills 9.6 vs
+1x 10.1, survival 7/8 vs 5/8 (n too small to call; 2x gave 0/4). Watch the ring cells first when reading the
+10x reference. Not checked: endermen / blazes / ghast / wither at speed, terrain other than open.
+
+### mbp14
+Gate open at 15:47 (AC, idle 16 min, 71% free). Provisioned ~/red-arena (Paper server copied from mbp-boss, the
+repo, node_modules copied), `brew install openjdk@21 node@22`: brew upgraded shared libraries on the way
+(simdjson 5.0.5 -> 5.5.0, plus zstd, lz4, sqlite, xz, openssl@3, harfbuzz, ...), which broke Talon's
+/opt/homebrew/bin/node 26 (libsimdjson.34 gone from the opt link). Put back at once (opt/simdjson -> 5.0.5; node 26
+runs). The node@22 bottle wants libsimdjson.39, which neither version has: node@22 does not run there, so mbp14 is
+**off** (workers.json). Nothing runs on it.
