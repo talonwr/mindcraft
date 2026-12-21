@@ -43,7 +43,7 @@ export class Agent {
             stdio: ['ignore', log, log],
         });
         closeSync(log);
-        writeFileSync(path.join(CONFIG.home, 'agent.pgid'), String(this.process.pid)); // for server.sh cleanup
+        writeFileSync(path.join(CONFIG.home, CONFIG.pgid_file ?? 'agent.pgid'), String(this.process.pid)); // for server.sh cleanup (one file per parallel arena)
         this.process.on('exit', () => { this.exited = true; });
         this.socket = io(`http://localhost:${CONFIG.mindserver_port}`, { reconnectionDelay: 500 });
         this.socket.on('agents-status', (agents) => { for (const a of agents) this.status[a.name] = a; });

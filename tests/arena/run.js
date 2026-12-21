@@ -3,9 +3,12 @@
 // tier and a scenario's mobs, and scores the fight from the server's side. See README.md.
 //
 //   node tests/arena/run.js --scenarios horde10 --tiers iron --repeats 3
-//   node tests/arena/run.js --suite core --repeats 3 --name baseline --record
+//   node tests/arena/run.js --suite core --repeats 3 --name baseline --record first
+//   node tests/arena/run.js --slot 2 --shard 2/6 --scenarios horde10 --tiers iron --envs open,forest --out x.jsonl
 //
 // It needs the arena server running (tests/arena/server.sh start). It never starts or stops the server itself.
+// --slot k (1..8) runs its own arena 120 blocks east per slot, with its own bot (RED<k>), watcher (Cam<k>) and
+// MindServer port, so several runners fight at once on one server: tests/arena/bulk.js starts them.
 
 import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
@@ -18,6 +21,8 @@ import { Agent } from './agent.js';
 import { Observer } from './observer.js';
 import { Recorder, toMp4 } from './recorder.js';
 import { summarize } from './summary.js';
+import { ENVIRONMENTS, ENV_ORDER, settle } from './environments.js';
+import { execSync } from 'child_process';
 
 const argv = yargs(hideBin(process.argv))
     .option('suite', { type: 'string', describe: `a set of scenarios and tiers: ${Object.keys(SUITES).join(', ')}` })
@@ -27,6 +32,13 @@ const argv = yargs(hideBin(process.argv))
     .option('name', { type: 'string', describe: 'results go in results/<name>/ (default: a timestamp)' })
     .option('record', { type: 'string', describe: 'record MP4s: "first" (first repeat of each scenario x tier), "all", or a comma list of scenarios (first repeat)' })
     .option('video-label', { type: 'string', default: '', describe: 'added to the video file names' })
+    .option('envs', { type: 'string', default: 'open', describe: `comma list: ${ENV_ORDER.join(', ')}` })
+    .option('slot', { type: 'number', default: 0, describe: 'which parallel arena (0 = the original one at 0,0 with RED)' })
+    .option('shard', { type: 'string', describe: 'k/N: run only every Nth fight of the plan, from the kth' })
+    .option('out', { type: 'string', describe: 'also append every result to this JSONL (shared by parallel runners)' })
+    .option('max-time', { type: 'number', describe: 'cap on a fight in seconds (bulk runs: a timeout is a fight that tells little)' })
+    .option('picker', { type: 'string', describe: 'RED_TARGET_PICKER for the bot: nearest (old) or score' })
+    .option('label', { type: 'string', default: '', describe: 'a variant label stored with each result' })
     .strict().parse();
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -39,6 +51,19 @@ if (!scenario_names) throw new Error('give --suite or --scenarios');
 for (const s of scenario_names) if (!SCENARIOS[s]) throw new Error(`no scenario ${s}`);
 for (const t of tier_names) if (!TIERS[t]) throw new Error(`no tier ${t}`);
 
+const SLOT = argv.slot;
+if (SLOT) {
+    CONFIG.bot_name = `RED${SLOT}`;
+    CONFIG.cam_name = `Cam${SLOT}`;
+    CONFIG.mindserver_port = 8130 + SLOT;
+    CONFIG.viewer_port = 3017 + SLOT;
+    CONFIG.pgid_file = `agent${SLOT}.pgid`;
+}
+if (argv.picker) process.env.RED_TARGET_PICKER = argv.picker; // the bot's process inherits it
+const env_names = argv.envs.split(',');
+for (const e of env_names) if (!ENVIRONMENTS[e]) throw new Error(`no environment ${e}`);
+const git = (cmd) => { try { return execSync(`git ${cmd}`, { cwd: path.join(path.dirname(new URL(import.meta.url).pathname), '../..') }).toString().trim(); } catch { return ''; } };
+const COMMIT = git('rev-parse --short HEAD') + (git('status --porcelain -- src') ? '+dirty' : '');
 const name = argv.name ?? new Date().toISOString().replace(/[:.]/g, '-').substring(0, 19);
 const out_dir = path.join(CONFIG.results_dir, name);
 mkdirSync(out_dir, { recursive: true });
@@ -47,13 +72,20 @@ const done_runs = existsSync(runs_file) ? readFileSync(runs_file, 'utf8').split(
 
 const R = CONFIG.bot_name;
 const Y = ARENA.y, H = ARENA.half;
+const CX = SLOT * 120, CZ = 0; // the arena's centre
+const LOBBY = [CX + ARENA.lobby[0], ARENA.lobby[1], CZ + ARENA.lobby[2]];
 const rcon = new Rcon(CONFIG.host, CONFIG.rcon_port, CONFIG.rcon_password);
 await rcon.connect();
 const run = (cmd) => rcon.run(cmd);
 const num = (reply) => { const m = String(reply).match(/(-?\d+(?:\.\d+)?)[a-z]?\s*$/i); return m ? Number(m[1]) : null; };
 const score = async (objective) => Number((await run(`scoreboard players get ${R} ${objective}`)).match(/has (-?\d+)/)?.[1] ?? 0);
-const count = async (selector) => Number((await run(`execute if entity ${selector}`)).match(/count: (\d+)/i)?.[1] ?? 0);
-const box = `x=${-H - 3},y=${Y - 4},z=${-H - 3},dx=${2 * H + 6},dy=48,dz=${2 * H + 6}`;
+// null when the reply is not a count (an RCON hiccup): read as 0 it ended fights as "cleared" with every mob alive
+const count = async (selector) => {
+    const reply = String(await run(`execute if entity ${selector}`));
+    const m = reply.match(/count: (\d+)/i);
+    return m ? Number(m[1]) : /test failed/i.test(reply) ? 0 : null;
+};
+const box = `x=${CX - H - 3},y=${Y - 4},z=${CZ - H - 3},dx=${2 * H + 6},dy=48,dz=${2 * H + 6}`;
 
 // ---- the world, once -------------------------------------------------------------------------------------------
 const GAMERULES = [['spawn_mobs', 'doMobSpawning', false], ['advance_time', 'doDaylightCycle', false], ['advance_weather', 'doWeatherCycle', false],
@@ -71,14 +103,18 @@ for (const [obj, crit] of [['ar_deaths', 'deathCount'], ['ar_dmg', 'minecraft.cu
     ['ar_kills', 'totalKillCount'], ['ar_golemkill', 'minecraft.killed:minecraft.iron_golem'], ['ar_dealt', 'minecraft.custom:minecraft.damage_dealt']])
     await run(`scoreboard objectives add ${obj} ${crit}`);
 
-async function buildArena() {
-    await run(`fill ${-H - 1} ${Y - 1} ${-H - 1} ${H + 1} ${Y - 1} ${H + 1} polished_andesite`);
-    await run(`fill ${-H - 1} ${Y} ${-H - 1} ${H + 1} ${Y + 14} ${H + 1} air`);
-    const W = ARENA.wall_height - 1;
-    await run(`fill ${-H - 1} ${Y} ${-H - 1} ${H + 1} ${Y + W} ${-H - 1} stone_bricks`);
-    await run(`fill ${-H - 1} ${Y} ${H + 1} ${H + 1} ${Y + W} ${H + 1} stone_bricks`);
-    await run(`fill ${-H - 1} ${Y} ${-H - 1} ${-H - 1} ${Y + W} ${H + 1} stone_bricks`);
-    await run(`fill ${H + 1} ${Y} ${-H - 1} ${H + 1} ${Y + W} ${H + 1} stone_bricks`);
+async function buildArena(env_name = 'open', random = rng('open')) {
+    const x0 = CX - H - 1, x1 = CX + H + 1, z0 = CZ - H - 1, z1 = CZ + H + 1;
+    await run(`fill ${x0} ${Y - 3} ${z0} ${x1} ${Y - 2} ${z1} dirt`); // under a lake or a crater
+    await run(`fill ${x0} ${Y - 1} ${z0} ${x1} ${Y - 1} ${z1} polished_andesite`);
+    await run(`fill ${x0} ${Y} ${z0} ${x1} ${Y + 14} ${z1} air`);
+    const terrain = await ENVIRONMENTS[env_name].build(run, { cx: CX, cz: CZ, Y, H, random });
+    const W = (terrain.wall ?? ARENA.wall_height) - 1;
+    await run(`fill ${x0} ${Y} ${z0} ${x1} ${Y + W} ${z0} stone_bricks`);
+    await run(`fill ${x0} ${Y} ${z1} ${x1} ${Y + W} ${z1} stone_bricks`);
+    await run(`fill ${x0} ${Y} ${z0} ${x0} ${Y + W} ${z1} stone_bricks`);
+    await run(`fill ${x1} ${Y} ${z0} ${x1} ${Y + W} ${z1} stone_bricks`);
+    return terrain;
 }
 
 // ---- RED, and the camera ---------------------------------------------------------------------------------------
@@ -99,12 +135,13 @@ process.on('SIGTERM', () => shutdown(143));
 
 await run(`kill @e[type=!player,${box}]`);
 await buildArena();
-await run(`setworldspawn ${ARENA.lobby.join(' ')}`);
+if (!SLOT) await run(`setworldspawn ${ARENA.lobby.join(' ')}`);
+await run(`forceload add ${CX - H - 2} ${CZ - H - 2} ${CX + H + 2} ${CZ + H + 2}`).catch(() => {});
 console.log(`Starting ${R} (mock model, live modes) and ${CONFIG.cam_name}...`);
 await agent.start();
 await observer.start();
 await run(`gamemode spectator ${CONFIG.cam_name}`);
-await run(`tp ${CONFIG.cam_name} 0 ${Y + 22} 0`);
+await run(`tp ${CONFIG.cam_name} ${CX} ${Y + 22} ${CZ}`);
 const red_uuid = (await run(`data get entity ${R} UUID`)).match(/\[I;\s*(-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+)\]/)?.slice(1).join(',');
 
 const wantsVideo = (scenario, repeat) => {
@@ -117,9 +154,9 @@ let viewer_started = false;
 async function resetRed(kit) {
     await agent.command('stop');
     await run(`gamemode survival ${R}`);
-    await run(`spawnpoint ${R} ${ARENA.lobby.join(' ')}`);
+    await run(`spawnpoint ${R} ${LOBBY.join(' ')}`);
     await run(`effect give ${R} minecraft:resistance 10 255 true`);
-    for (let i = 0; i < 8; i++) { if (/Teleported/i.test(await run(`tp ${R} 0.5 ${Y} 0.5 0 0`))) break; await sleep(750); }
+    for (let i = 0; i < 8; i++) { if (/Teleported/i.test(await run(`tp ${R} ${CX + 0.5} ${Y} ${CZ + 0.5} 0 0`))) break; await sleep(750); }
     await run(`clear ${R}`);
     for (const [item, n, slot] of kit) await run(slot ? `item replace entity ${R} ${slot} with ${item} ${n}` : `give ${R} ${item} ${n}`);
     await run(`effect give ${R} minecraft:instant_health 1 20 true`);
@@ -130,48 +167,54 @@ async function resetRed(kit) {
     for (const obj of ['ar_deaths', 'ar_dmg', 'ar_blocked', 'ar_kills', 'ar_golemkill', 'ar_dealt']) await run(`scoreboard players set ${R} ${obj} 0`);
 }
 
-async function runOne(scenario_name, tier_name, repeat) {
-    const scenario = SCENARIOS[scenario_name], tier = TIERS[tier_name];
+async function runOne(scenario_name, tier_name, repeat, env_name = 'open') {
+    const scenario = SCENARIOS[scenario_name], tier = TIERS[tier_name], env = ENVIRONMENTS[env_name];
     const seed = `${scenario_name}:${repeat}`; // the same places for every tier and every version of the code
+    const timeout = Math.min(scenario.timeout, argv['max-time'] ?? Infinity);
     const record = wantsVideo(scenario_name, repeat);
     if (!agent.inGame() && !await agent.waitInGame(60)) throw new Error(`${R} is not in the game. See ${agent.log_path}`);
 
     await run(`kill @e[type=!player,${box}]`);
-    await buildArena();
-    await run(`tp ${CONFIG.cam_name} 0 ${Y + 22} 0`);
-    let recorder = null;
+    const terrain = await buildArena(env_name, rng(`${env_name}:${repeat}`));
+    await run(`tp ${CONFIG.cam_name} ${CX} ${Y + 22} ${CZ}`);
+    let recorder = null, cam_timer = null;
     if (record) {
         if (!viewer_started) { await observer.startViewer(); viewer_started = true; }
         recorder = new Recorder();
         await recorder.start(out_dir);
         await recorder.title(`RED vs ${scenario.title}\nGear: ${tier.title}`);
         await recorder.stats('setting up...');
+        const cam_t0 = Date.now();
+        cam_timer = setInterval(() => observer.moveCamera({ x: CX + 0.5, y: Y + 1, z: CZ + 0.5 }, (Date.now() - cam_t0) / 1000, H), 66);
     }
-    await resetRed([...tier.kit, ...(scenario.kit_extra ?? [])]);
+    await resetRed([...tier.kit, ...(scenario.kit_extra ?? []), ...(env.kit_extra ?? [])]);
     await run(`kill @e[type=item,${box}]`);
 
     const random = rng(seed);
     const mobs = scenario.mobs(random);
+    const taken = [];
     for (const mob of mobs) {
         let nbt = mobNbt(mob);
         if (mob.provoke && red_uuid) nbt = nbt.replace(/}$/, `,AngryAt:[I;${red_uuid}],AngerTime:2400}`);
-        const reply = await run(`summon ${mob.type} ${mob.at[0] + 0.5} ${Y + (mob.dy ?? 0)} ${mob.at[1] + 0.5} ${nbt}`);
+        const spot = settle(terrain, mob.at, taken); // the terrain's own place for it: out of trunks, water and rock
+        taken.push(spot.at);
+        const reply = await run(`summon ${mob.type} ${CX + spot.at[0] + 0.5} ${Y + (mob.dy ?? 0) + spot.dy} ${CZ + spot.at[1] + 0.5} ${nbt}`);
         if (!/Summoned/i.test(reply)) console.log(`  summon ${mob.type} failed: ${reply}`);
     }
-    if (scenario.golem) await run(`summon iron_golem 3.5 ${Y} 1.5 {Tags:["arena_golem"],PlayerCreated:1b,PersistenceRequired:1b}`);
+    if (scenario.golem) { const g = settle(terrain, [3, 1], taken); await run(`summon iron_golem ${CX + g.at[0] + 0.5} ${Y + g.dy} ${CZ + g.at[1] + 0.5} {Tags:["arena_golem"],PlayerCreated:1b,PersistenceRequired:1b}`); }
     const total = mobs.length;
+    const summoned = await count(`@e[tag=arena_mob,${box}]`);
     observer.begin();
     const t0 = Date.now();
     const fight_start_ms = recorder?.now();
-    let cam_timer = null;
-    if (recorder) cam_timer = setInterval(() => observer.moveCamera({ x: 0.5, y: Y + 1, z: 0.5 },(Date.now() - t0) / 1000), 66);
 
     let outcome = 'timeout', health = 20, min_health = 20, left = total, deaths = 0, kills = 0;
     while (true) {
         await sleep(250);
         const elapsed = (Date.now() - t0) / 1000;
         deaths = await score('ar_deaths');
-        left = await count(`@e[tag=arena_mob,${box}]`);
+        const n = await count(`@e[tag=arena_mob,${box}]`);
+        if (n !== null) left = n;
         if (deaths > 0) { outcome = 'died'; health = 0; min_health = 0; break; }
         const h = num(await run(`data get entity ${R} Health`));
         if (h !== null) { health = h; min_health = Math.min(min_health, h); }
@@ -179,8 +222,14 @@ async function runOne(scenario_name, tier_name, repeat) {
             kills = await score('ar_kills');
             await recorder.stats(`t ${elapsed.toFixed(0).padStart(3)}s   RED health ${health.toFixed(1).padStart(4)}/20   mobs left ${left}/${total}   kills ${kills}`);
         }
-        if (left === 0) { outcome = 'cleared'; break; }
-        if (elapsed > scenario.timeout) break;
+        if (left === 0) {
+            // cleared only with the kills to show for it, or the mobs seen going one by one: never all at once
+            // in the first seconds with nothing killed (the old horde20 bug)
+            kills = await score('ar_kills');
+            if (kills > 0 || elapsed > 5) { outcome = 'cleared'; break; }
+            outcome = 'invalid'; break;
+        }
+        if (elapsed > timeout) break;
         if (!agent.inGame()) { outcome = 'agent_left'; break; }
     }
     const time = round1((Date.now() - t0) / 1000);
@@ -189,7 +238,8 @@ async function runOne(scenario_name, tier_name, repeat) {
     kills = await score('ar_kills');
     const golem_killed = await score('ar_golemkill');
     const result = {
-        scenario: scenario_name, tier: tier_name, repeat, seed,
+        scenario: scenario_name, env: env_name, tier: tier_name, repeat, seed, commit: COMMIT, label: argv.label,
+        picker: process.env.RED_TARGET_PICKER ?? 'nearest', slot: SLOT, summoned,
         survived: outcome !== 'died', outcome,
         health_left: outcome === 'died' ? 0 : round1(health), lowest_health: round1(min_health),
         time_to_clear: outcome === 'cleared' ? time : null, duration: time,
@@ -208,7 +258,7 @@ async function runOne(scenario_name, tier_name, repeat) {
         await sleep(2500);
         const raw = await recorder.stop();
         const label = argv['video-label'] ? `_${argv['video-label']}` : '';
-        const file = path.join(CONFIG.videos_dir, `red_${scenario_name}_${tier_name}${label}.mp4`);
+        const file = path.join(CONFIG.videos_dir, `red_${scenario_name}_${env_name === 'open' ? '' : env_name + '_'}${tier_name}${label}.mp4`);
         try {
             const from = Math.max(0, fight_start_ms - 1500);
             // from 1.5 s before the mobs, to 2.5 s after the end (the result card)
@@ -222,18 +272,23 @@ async function runOne(scenario_name, tier_name, repeat) {
 
 // ---- the runs --------------------------------------------------------------------------------------------------
 const results = [...done_runs];
-const plan = [];
+let plan = [];
 for (let repeat = 0; repeat < argv.repeats; repeat++)
-    for (const s of scenario_names) for (const t of tier_names)
-        if (!done_runs.some(r => r.scenario === s && r.tier === t && r.repeat === repeat)) plan.push([s, t, repeat]);
+    for (const s of scenario_names) for (const e of env_names) for (const t of tier_names) plan.push([s, t, repeat, e]);
+if (argv.shard) { // the share is taken from the whole plan, so a runner started again takes up the same share
+    const [k, n] = argv.shard.split('/').map(Number);
+    plan = plan.filter((_, i) => i % n === k - 1);
+}
+plan = plan.filter(([s, t, repeat, e]) => !done_runs.some(r => r.scenario === s && r.tier === t && r.repeat === repeat && (r.env ?? 'open') === e));
 writeFileSync(path.join(out_dir, 'meta.json'), JSON.stringify({ argv, scenarios: scenario_names, tiers: tier_names, started: new Date().toISOString() }, null, 1));
 console.log(`${plan.length} runs (${done_runs.length} already in ${out_dir})`);
 try {
-    for (const [i, [s, t, repeat]] of plan.entries()) {
-        const result = await runOne(s, t, repeat);
+    for (const [i, [s, t, repeat, e]] of plan.entries()) {
+        const result = await runOne(s, t, repeat, e);
         results.push(result);
         appendFileSync(runs_file, JSON.stringify(result) + '\n');
-        console.log(`[${i + 1}/${plan.length}] ${s} ${t} #${repeat}: ${result.outcome} health ${result.health_left} kills ${result.kills}/${result.mobs} ` +
+        if (argv.out) appendFileSync(argv.out, JSON.stringify(result) + '\n');
+        console.log(`[${i + 1}/${plan.length}] ${s} ${e} ${t} #${repeat}: ${result.outcome} health ${result.health_left} kills ${result.kills}/${result.mobs} ` +
             `dmg ${result.damage_taken} ${result.time_to_clear !== null ? `clear ${result.time_to_clear}s` : ''}${result.golem_hits ? ` GOLEM HITS ${result.golem_hits}` : ''}` +
             `${result.death_cause ? ` (${result.death_cause})` : ''}${result.video?.file ? ` video ${path.basename(result.video.file)}` : ''}${result.video?.error ? ` video error ${result.video.error}` : ''}`);
         writeFileSync(path.join(out_dir, 'results.json'), JSON.stringify(results, null, 1));

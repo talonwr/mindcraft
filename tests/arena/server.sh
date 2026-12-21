@@ -38,7 +38,8 @@ case "${1:-}" in
   cleanup)
     # anything of the arena's left behind: the server, RED's node processes, a recording Chromium
     "$0" stop
-    if [ -f "$HOME_DIR/agent.pgid" ]; then kill -9 -- -"$(cat "$HOME_DIR/agent.pgid")" 2>/dev/null; rm -f "$HOME_DIR/agent.pgid"; fi
+    pkill -f "tests/arena/bulk.js" 2>/dev/null
+    for f in "$HOME_DIR"/agent*.pgid; do [ -f "$f" ] || continue; kill -9 -- -"$(cat "$f")" 2>/dev/null; rm -f "$f"; done
     pkill -f "tests/arena/run.js" 2>/dev/null
     pkill -f "$HOME_DIR/browsers/" 2>/dev/null
     echo "cleaned up" ;;
