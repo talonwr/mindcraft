@@ -41,6 +41,7 @@ const argv = yargs(hideBin(process.argv))
     .option('minutes', { type: 'number', describe: 'stop the runners after this long (a fight under way is lost)' })
     .option('time-scale', { type: 'number', default: 1, describe: 'game clock N x real time (server /tick rate 20N, bots on a scaled clock); every runner on the server must use the same' })
     .option('kind', { type: 'string', describe: '(phase 2b) meta.kind: "test" for validation batches (the dashboard leaves them out)' })
+    .option('plan-size', { type: 'number', describe: '(phase 2b) coord.js: the whole batch plan size for meta.json (a chunk plans only its part)' })
     .option('first-slot', { type: 'number', default: 1 })
     .option('set', { type: 'array', default: [], describe: 'KEY=VALUE environment for the bots (a candidate switched on by a variable)' })
     .strict().parse();
@@ -92,7 +93,7 @@ if (argv.stage) { // ---- (climb) a batch: settings file, harness check, seeds, 
     writeFileSync(mf, JSON.stringify({ batch: argv.batch, note: argv.note || bdoc.note || old.note || '', created: old.created ?? new Date().toISOString(), stage,
         git_commit: git('rev-parse --short HEAD') + (git('status --porcelain -- src') ? '+dirty' : ''), code_hash: codeHash(settings), settings,
         suite_version: SUITE.suite_version, harness_hash: hh, repeats: argv.stage === 'full' ? repeats : (old.repeats ?? repeats), time_scale: argv['time-scale'],
-        plan_size: plan.length, workers: argv.workers, ...(argv.kind ?? old.kind ? { kind: argv.kind ?? old.kind } : {}) }, null, 1));
+        plan_size: argv['plan-size'] ?? plan.length, workers: argv.workers, ...(argv.kind ?? old.kind ? { kind: argv.kind ?? old.kind } : {}) }, null, 1));
     console.log(`batch ${argv.batch}: stage ${argv.stage}${argv.exam ? ' (exam)' : ''}, ${plan.length} trials planned, harness ${hh}`);
 }
 const out = path.resolve(argv.out ?? path.join(here, 'results', argv.batch, 'fights.jsonl'));

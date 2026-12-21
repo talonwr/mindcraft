@@ -41,7 +41,10 @@ let WORKERS = CFG.workers.filter(w => !w.disabled);
 if (argv['only-workers']) WORKERS = WORKERS.filter(w => argv['only-workers'].split(',').includes(w.name));
 const PRIMARY = CFG.workers.find(w => w.primary);
 const log = (...a) => console.log(new Date().toLocaleTimeString('en-US', { timeZone: 'America/Phoenix' }), ...a);
-const PATHX = 'export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH;';
+const PATHX = 'export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH;'; // non-login SSH has no node on PATH
+// (phase 2b) the node the worker's node_modules were built for: on mbp-boss node@22 (gl / canvas are ABI 127;
+// /opt/homebrew/bin/node there is 24 and RED's agent dies loading prismarine-viewer: the real "did not join" of 2a)
+const nodeOf = (w) => w.node ?? '/opt/homebrew/opt/node@22/bin/node';
 
 function ssh(w, cmd, { timeout = 60000, ok = false } = {}) {
     const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', w.ssh, `${PATHX} ${cmd}`], { encoding: 'utf8', timeout });
@@ -77,7 +80,7 @@ function pushCode(w) {
     // the worker's checkout must accept a push (receive.denyCurrentBranch updateInstead or a detached checkout)
     execFileSync('git', ['push', '-f', `${w.ssh}:${w.dir}`, `HEAD:refs/heads/coord-run`], { cwd: repo, stdio: 'pipe' });
     ssh(w, `cd ${w.dir} && git checkout -q --detach ${COMMIT} && (test -d node_modules || npm ci --silent)`, { timeout: 600000 });
-    const hh = ssh(w, `cd ${w.dir} && node -e "import('./tests/arena/suite.js').then(m=>console.log(m.harnessHash()))"`);
+    const hh = ssh(w, `cd ${w.dir} && ${nodeOf(w)} -e "import('./tests/arena/suite.js').then(m=>console.log(m.harnessHash()))"`);
     if (hh !== HH) throw new Error(`${w.name}: harness_hash ${hh} != ${HH}`);
     // the batch's settings file travels with the commit; nothing else is copied
 }
@@ -85,9 +88,10 @@ function pushCode(w) {
 // ---- the plan: trial_ids in chunks ----
 const { trials } = await import('./suite.js');
 let ids = trials().map(t => t.trial_id);
+if (argv.only) { const want = String(argv.only).split(','); ids = ids.filter(x => want.includes(x)); } // (phase 2b) small real runs
 const chunks = [];
 for (let i = 0; i < ids.length; i += argv.chunk) chunks.push({ n: chunks.length, ids: ids.slice(i, i + argv.chunk) });
-const repeats = JSON.parse(readFileSync(path.join(here, 'suite.json'), 'utf8')).repeats;
+const repeats = argv.repeats ?? JSON.parse(readFileSync(path.join(here, 'suite.json'), 'utf8')).repeats;
 
 const resDir = (w) => `${w.dir}/tests/arena/results/${argv.batch}`;
 const localDir = path.join(here, 'results', argv.batch ?? '_', 'workers');
@@ -102,7 +106,8 @@ function startChunk(w, c) {
     ssh(w, `mkdir -p ${resDir(w)} && printf '%s\\n' ${c.ids.map(x => `'${x}'`).join(' ')} > ${f}`);
     const env = `ARENA_HOME=${w.home}`;
     ssh(w, `cd ${w.dir} && (${env} tests/arena/server.sh status | grep -q running || ${env} tests/arena/server.sh start >/dev/null 2>&1) && ` +
-        `(${env} nohup node tests/arena/bulk.js --batch ${argv.batch} --stage ${argv.stage} --only-file ${f} --workers ${w.arenas} --time-scale ${argv['time-scale']} ` +
+        `(${env} nohup ${nodeOf(w)} tests/arena/bulk.js --batch ${argv.batch} --stage ${argv.stage} --only-file ${f} --workers ${w.arenas} --time-scale ${argv['time-scale']} ` +
+        `--repeats ${repeats} --plan-size ${ids.length * repeats}${argv.kind ? ` --kind ${argv.kind}` : ''}${argv.rehash ? ' --rehash' : ''}${argv.note ? ` --note '${String(argv.note).replace(/'/g, '')}'` : ''} ` +
         `> ${resDir(w)}/coord-${w.name}.log 2>&1 & echo $! > ${resDir(w)}/coord.pid) && sleep 1 && ` +
         (w.gate === 'idle' ? `(nohup caffeinate -i -w $(cat ${resDir(w)}/coord.pid) >/dev/null 2>&1 &) ; true` : 'true'), { timeout: 240000 });
     log(`${w.name}: chunk ${c.n} (${c.ids.length} trials x ${repeats}) started, ${w.arenas} arenas`);
@@ -160,8 +165,13 @@ let stopping = false;
 const finish = (why) => { stopping = true; log(`stopping: ${why}`); for (const w of live) stopWorker(w, why); };
 process.on('SIGINT', () => { finish('SIGINT'); process.exit(1); });
 process.on('SIGTERM', () => { finish('SIGTERM'); process.exit(1); });
+process.on('uncaughtException', (e) => { log(`error: ${e.stack || e}`); finish('coordinator error'); process.exit(1); });
+process.on('unhandledRejection', (e) => { log(`error: ${e?.stack || e}`); finish('coordinator error'); process.exit(1); });
 
 { const c = doneIds(); for (let i = queue.length - 1; i >= 0; i--) if (queue[i].ids.every(id => (c.get(id) ?? 0) >= repeats)) queue.splice(i, 1); }
+if (!live.length) { log('no worker usable: nothing started'); process.exit(1); }
+let lastN = -1, lastProgress = Date.now(), unusable_since = null;
+const STALL_MIN = argv['stall-minutes'] ?? 45, MAX_HOURS = argv['max-hours'] ?? 72;
 while (!stopping) {
     for (const w of live) {
         const g = gateOpen(w), cur = busy.get(w.name);
@@ -186,11 +196,17 @@ while (!stopping) {
         queue.push(...missing);
     }
     const h = (Date.now() - t0) / 3600000;
+    // (phase 2b) never run (or wait) forever: no new fight for STALL_MIN minutes, no worker able to run for as long,
+    // or past MAX_HOURS: stop everything and exit
+    if (n !== lastN) { lastN = n; lastProgress = Date.now(); }
+    if (Date.now() - lastProgress > STALL_MIN * 60000) { finish(`no new fight in ${STALL_MIN} min`); break; }
+    if (!busy.size && queue.length) { unusable_since ??= Date.now(); if (Date.now() - unusable_since > STALL_MIN * 60000) { finish('no worker able to run'); break; } } else unusable_since = null;
+    if (h > MAX_HOURS) { finish(`past ${MAX_HOURS} h`); break; }
     log(`${n} fights in the primary; queue ${queue.length} chunks; busy ${[...busy].map(([k, v]) => `${k}:${v.n}`).join(' ') || '-'}; ${h > 0.05 ? Math.round(n / h) : '?'}/h overall`);
     await new Promise(r => setTimeout(r, argv.poll * 1000));
 }
 merge();
-finish('batch complete');
+if (!stopping) finish('batch complete');
 // meta.json on the primary: the whole plan, every worker
 const mf = `${resDir(PRIMARY)}/meta.json`;
 const meta = JSON.parse(ssh(PRIMARY, `cat ${mf}`));
