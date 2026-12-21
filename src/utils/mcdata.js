@@ -72,6 +72,8 @@ export function initBot(username) {
     if (view_distance > 0) options.viewDistance = view_distance;
 
     const bot = createBot(options);
+    globalThis.__redClock?.attach(bot); // (arena time scale) the game clock follows the server's ticks
+    globalThis.__redTickEnd?.(bot);
     // what acts before the pathfinder and the other plugins in a tick: see tick.js
     startTickPhase(bot, 'early');
 

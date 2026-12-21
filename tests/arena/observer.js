@@ -61,6 +61,7 @@ export class Observer {
 
     async start() {
         this.bot = mineflayer.createBot({ host: CONFIG.host, port: CONFIG.port, username: CONFIG.cam_name, auth: 'offline', viewDistance: 'short' });
+        globalThis.__redClock?.attach(this.bot);
         await new Promise((resolve, reject) => {
             this.bot.once('spawn', resolve);
             this.bot.once('error', reject);

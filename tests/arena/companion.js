@@ -18,6 +18,7 @@ export class Companion {
 
     async start() {
         this.bot = mineflayer.createBot({ ...this.opts, viewDistance: 'tiny' });
+        globalThis.__redClock?.attach(this.bot); globalThis.__redTickEnd?.(this.bot);
         this.bot.loadPlugin(pf.pathfinder);
         await new Promise((resolve, reject) => { this.bot.once('spawn', resolve); this.bot.once('error', reject); this.bot.once('kicked', r => reject(new Error(`companion kicked: ${JSON.stringify(r)}`))); });
         this.bot.on('error', () => {});

@@ -117,3 +117,21 @@ attempt clashed with the screen's last fights and was stopped). Next: run `--sta
 
 Not done: physically moving the fight code into src/agent/fight/ (entry points only); knobs with no code behind
 them yet (kiting distance, strafing, break line of sight, charge archers, engage distance); the time-scale fix.
+
+## Climb phase 2 (2026-12-21, branch combat-climb-p2, NOT merged: work in progress)
+
+- Time scale rework (timescale.mjs): the clock follows the server's world age from update_time; socket.io / engine.io /
+  ws / minecraft-protocol timers stay on the real clock (chosen by the caller's stack); MindServer gets a long
+  pingTimeout under a scale (engine.io-client checks Date.now() against its ping deadline); bulk.js paces /tick rate
+  on MSPT (raise under 60% of the tick budget, back off over 90%); client_tick_end after each physics tick when
+  RED_TICK_END=1 (mineflayer 4.39 lacks it). NOT VALIDATED: the first 5x try on mbp-boss broke before any fight:
+  every runner said "RED<k> did not join"; RED's agent died with EADDRINUSE on its MindServer port (8131..). Some
+  of that came from orphan main.js left by an earlier launch that failed (no node on the non-login SSH PATH);
+  after killing them the second try failed the same way within seconds, cause not found. Also: the runner itself is
+  on the scaled clock, so agent.js's 150 s join deadline is 30 s real at 5x (to fix: real-clock deadlines in the
+  harness). 1x baseline for the check: results/ts1x (16 fights, 4 cells x 4 seeds).
+- coord.js + workers.json: coordinator for the Mini (SSH out only, chunks of trial_ids via bulk.js --only-file,
+  per-worker gate, hand-back on drop-out / owner back, merge into the primary's trials.jsonl by trial_id+seed+repeat,
+  meta.json rewritten at the end). Syntax-checked only; never run. mbp14 not provisioned (~/red-arena absent; Talon
+  was using it: idle 108 s at 15:36). These change locked files: harness_hash will change (--rehash) when merged.
+- Not done: reference batch at stage full; moving the fight code into src/agent/fight/.

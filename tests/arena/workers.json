@@ -1,0 +1,9 @@
+{
+ "_doc": "coord.js workers: one line each. gate always | idle (borrowed laptop: AC, idle > 10 min, memory fine). arenas sized to RAM: ~450 MB an arena + 3G server.",
+ "time_scale": 1,
+ "workers": [
+  { "name": "mbp-boss", "ssh": "chrisrandall@mbp-boss", "dir": "builds/mc-arena/mindcraft", "home": "~/builds/mc-arena", "arenas": 6, "gate": "always", "primary": true },
+  { "name": "mbp14", "ssh": "mbp14", "dir": "red-arena/mindcraft", "home": "~/red-arena", "arenas": 4, "gate": "idle", "min_free_pct": 40, "disabled": true },
+  { "name": "fighen-mac", "ssh": "fighen-mac", "dir": "red-arena/mindcraft", "home": "~/red-arena", "arenas": 6, "gate": "always", "disabled": true }
+ ]
+}
