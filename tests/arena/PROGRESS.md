@@ -85,3 +85,35 @@ and keep self_preservation from sending him back into the open once he is in the
 
 ### Merge
 combat-climb-r3 merged into combat-climb. Skeleton ring: with 12+ blocks to build with (and RED_RING_DOOR not 0) the wall-in (r3) answers; with none the run to a corner (r2, archersAround) does. The pillar fight: scored choice with fists or picker=score, else the most hurt in reach first (r2).
+
+## Climb phase 1: the auto-research loop's structure (2026-12-21)
+
+Built (README.md, "The auto-research loop"): batch files + schema (`batches/`, `batch.schema.json`), RED's fight
+settings read from `RED_BATCH_SETTINGS` (`src/agent/fight/settings.js`; defaults = the constants of 1a895b1 =
+batch `reference`; behaviour unchanged with them: same code_hash inputs, every replaced constant has its old value),
+`src/agent/fight/{targeting,reflexes,tactics}.js` entry points, the trial suite (`suite.json` 2026-12-21.1: **3036
+trials** after pruning, 5 min each, 3 repeats = 9108 fights a full batch), the companion bot (`companion.js`:
+TalonSim<k>, hiding / novice / average / skilled), the trials.jsonl / meta.json contract, harness_hash +
+`harness.lock` (8357c88ceed3a55d), `north-star.json` + `score.js` (difficulty-weighted batch score, paired
+comparison with a 95% CI and a regression list), stages screen / full / exam.
+
+Throughput: 6 arenas with the companion, 5-minute cap: **~150 fights/hour** (screen run, memory_pressure free
+60-73%; 8 arenas would fit). A full batch (9108 fights) is ~60 h at 6 arenas; one repeat of the suite ~20 h; a
+screen (50) ~20 min.
+
+Time scale: `--time-scale 2` FAILS. Same 4 cells x 4 seeds (horde10 iron, creeper_skeleton iron, skeleton_ring
+diamond, horde20 diamond; open, blocks, no companion): 1x 16/16 valid (ring: 2 died, 2 timeouts at 8-14 kills;
+the rest cleared); 2x: 8 of 16 ended `agent_left` (RED's agent loses its MindServer socket mid-fight under the
+scaled clock: socket.io's heartbeat timers) and the ring never got going. Not used; all runs are 1x. Fix for later:
+keep socket.io's timers on the real clock in timescale.mjs.
+
+Reference batch, stage screen (50 trials, stratified: the reference had no scores yet), 1 repeat, 1x:
+cleared 23, died 15, timeout 9, invalid 3 (one horde clear, and two fights spoilt when a second bulk run was
+started on the same arena slots by mistake; marked invalid with `invalid_reason`). RED survived 32/47, killed
+145/335 mobs. Companion survived: hiding 11/12, skilled 8/12, average 3/3, novice 2/11. RED hit the companion 0
+times. **Score 0.306** difficulty-weighted (0.529 unweighted) over 47 trials. Stage full: not started (the 6-min
+attempt clashed with the screen's last fights and was stopped). Next: run `--stage full` for the reference
+(the difficulty baseline; screen picks the 50 hardest by it once it has them).
+
+Not done: physically moving the fight code into src/agent/fight/ (entry points only); knobs with no code behind
+them yet (kiting distance, strafing, break line of sight, charge archers, engage distance); the time-scale fix.
