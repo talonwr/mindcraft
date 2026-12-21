@@ -1,3 +1,4 @@
+import { appendFileSync } from 'fs';
 import * as mc from "../../utils/mcdata.js";
 import * as world from "./world.js";
 import pf from 'mineflayer-pathfinder';
@@ -1276,6 +1277,8 @@ export function justHit(bot, entity) {
 }
 export function noteSwing(bot, entity) {
     (bot._hit_at ??= new Map()).set(entity.id, Date.now());
+    // (r4, arena) one line a swing for the turn-angle measure: time, the bot's yaw, the target
+    if (process.env.RED_SWING_LOG) try { appendFileSync(process.env.RED_SWING_LOG, `${Date.now()} ${bot.entity.yaw.toFixed(3)} ${entity.id}\n`); } catch (err) {/* not a fight's concern */}
 }
 export function targetScore(bot, e, others = null) {
     const me = bot.entity.position;
@@ -1619,6 +1622,50 @@ export async function shieldToOffhand(bot) {
     try { await bot.equip(shield, 'off-hand'); return true; } catch (err) { return false; }
 }
 
+/**
+ * (r4) What the shield should be turned to now, between two swings, or null. A walker (not a creeper, not an archer)
+ * within 2.7 blocks can hit this tick; a creeper's lit fuse within 4. The shield faces the target when the threat
+ * is within 80 degrees of it (one look covers both), else the threat. Down for the last 250 ms before the blow.
+ */
+function shieldBlock(bot, target, since, cooldown, skip) {
+    if (process.env.RED_SHIELD_REFLEX !== '1' || skip || !shieldInOffhand(bot)) return null;
+    if (since >= cooldown - 250) return null;
+    const me = bot.entity.position;
+    let threat = null, best = Infinity;
+    for (const e of Object.values(bot.entities)) {
+        if (e === bot.entity || e.isValid === false || !mc.isHostile(e) || ARCHERS.includes(e.name)) continue;
+        const d = Math.hypot(e.position.x - me.x, e.position.z - me.z);
+        if (Math.abs(e.position.y - me.y) > 2) continue;
+        const lit = e.name === 'creeper' && (e.metadata?.[16] ?? -1) > 0;
+        if (e.name === 'creeper' ? (lit && d < 4) : d < 2.7) if (d < best) { best = d; threat = e; }
+    }
+    if (!threat) return null;
+    const ta = Math.atan2(target.position.x - me.x, target.position.z - me.z);
+    let turn = Math.atan2(threat.position.x - me.x, threat.position.z - me.z) - ta;
+    while (turn > Math.PI) turn -= 2 * Math.PI;
+    while (turn < -Math.PI) turn += 2 * Math.PI;
+    const who = Math.abs(turn) < 1.4 ? target : threat;
+    return { threat, look: who.position.offset(0, (who.height ?? 1.8) * 0.8, 0) };
+}
+
+/** (r4) The walker nearest the bot after the target, and which way to step (1 right, -1 left, 0 none) to put it behind the target. */
+function istackStep(bot, target, me, side) {
+    let second = null, best = 8;
+    for (const e of Object.values(bot.entities)) {
+        if (e === bot.entity || e === target || e.isValid === false || !mc.isHostile(e) || ARCHERS.includes(e.name) || e.name === 'creeper') continue;
+        const d = e.position.distanceTo(me);
+        if (d < best) { best = d; second = e; }
+    }
+    if (!second) return null;
+    const ta = Math.atan2(target.position.x - me.x, target.position.z - me.z);
+    let turn = Math.atan2(second.position.x - me.x, second.position.z - me.z) - ta;
+    while (turn > Math.PI) turn -= 2 * Math.PI;
+    while (turn < -Math.PI) turn += 2 * Math.PI;
+    if (Math.abs(turn) < 0.25) return { second, dir: 0 };
+    const across = second.position.minus(me).dot(side);
+    return { second, dir: across > 0 ? -1 : 1 };
+}
+
 async function meleeFight(bot, pick, retreat_health = 0) {
     let last_eat = 0;
     let last_swing = bot._last_swing ?? 0;
@@ -1793,14 +1840,23 @@ async function meleeFight(bot, pick, retreat_health = 0) {
             }
             else {
                 if (following) { bot.pathfinder.setGoal(null); following = null; }
-                lowerShield();
-                await bot.lookAt(target.position.offset(0, (target.height ?? 1.8) * 0.8, 0), true);
+                // (r4) melee block reflex (RED_SHIELD_REFLEX=1): while the sword recovers, the shield is up whenever a
+                // walker is close enough to hit; it comes down ~250 ms before the blow is due (a shield blocks from its
+                // 5th tick, and a swing needs it down). A threat behind the bot is faced while the shield is up.
+                const reflex = shieldBlock(bot, target, now - last_swing, swingCooldown(bot), harmless || exposed);
+                if (reflex) {
+                    await bot.lookAt(reflex.look, true);
+                    if (!shield_up) { bot.activateItem(true); shield_up = true; bot._reflex_raises = (bot._reflex_raises ?? 0) + 1; }
+                } else {
+                    lowerShield();
+                    await bot.lookAt(target.position.offset(0, (target.height ?? 1.8) * 0.8, 0), true);
+                }
                 // hold the enemy between 2.4 and 2.9 blocks: inside the bot's reach of 3, outside a zombie's
                 const yaw = bot.entity.yaw;
                 const ahead = new Vec3(-Math.sin(yaw), 0, -Math.cos(yaw));
                 const side = new Vec3(-ahead.z, 0, ahead.x);
                 const can = (dir, d) => safeToStand(bot, me.plus(dir.scaled(d))) ;
-                let forward = false, back = false, left = false, right = false, sprint = false;
+                let forward = false, back = false, left = false, right = false, sprint = false, istack = null;
                 if (exposed) {
                     // an archer backs off from whoever comes close and does not hit back by hand, so there is no
                     // spacing to hold: stay on it. far off, run in at a slant that changes side, since it shoots at
@@ -1829,6 +1885,16 @@ async function meleeFight(bot, pick, retreat_health = 0) {
                     // sprint throws it twice as far
                     forward = dist > 1.7 && can(ahead, 0.8);
                     sprint = dist > 2.8;
+                }
+                // (r4) I-stacking (RED_ISTACK=1): with another walker near, back off slowly and step sideways away
+                // from the side it is on, so that it ends up behind the one being fought: the pack strings out in a line
+                // in front of the bot, a blow needs no big turn, and the sweep catches the next in line
+                else if (process.env.RED_ISTACK === '1' && (istack = istackStep(bot, target, me, side))) {
+                    if (dist < 2.8 && can(ahead.scaled(-1), 0.7) && can(ahead.scaled(-1), 1.4)) back = true;
+                    else if (dist > 3.0) forward = can(ahead, 0.8);
+                    if (istack.dir > 0 && can(side, 0.7) && can(side, 1.4)) right = true;
+                    else if (istack.dir < 0 && can(side.scaled(-1), 0.7) && can(side.scaled(-1), 1.4)) left = true;
+                    if (!back && !right && !left && dist < 2.4 && can(side, 0.7)) right = true;
                 }
                 else if (dist > 2.9) { forward = can(ahead, 0.8); sprint = dist > SPRINT_OUTSIDE; }
                 else if (dist < 2.4) {
