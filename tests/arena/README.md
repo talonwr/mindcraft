@@ -138,9 +138,30 @@ timescale.mjs, red_modes.json). bulk.js refuses a batch when it differs from `ha
 north-star.json is not locked: re-tuning the score never needs a re-run. `code_hash` = sha256 over src/agent/fight/**,
 library/skills.js, combat.js, modes.js, reflexes.js and the resolved settings.
 
+### Time scale (phase 2b)
+`--time-scale N`: the server runs `/tick rate 20N` (bulk.js paces it on MSPT), and RED's, the companion's and the
+runner's clocks follow the server's ticks (`timescale.mjs`, preloaded through NODE_OPTIONS); socket.io / ws /
+minecraft-protocol timers stay real. The fight's cap (suite: 5 minutes) is **game** time; every harness wait (RED's
+join, 150 s; a command reply, 15 s; reset, kit and poll waits) is **real** time (`__redClock.realNow/realSleep`).
+Validated speed and its numbers: PROGRESS.md ("Climb phase 2b"). Use the worker's **node@22**
+(`/opt/homebrew/opt/node@22/bin/node` on mbp-boss): node_modules' gl/canvas are built for it, and under node 24
+RED's agent dies loading prismarine-viewer ("RED<k> did not join"). Validation batches: `--kind test` (meta.kind,
+the dashboard leaves them out).
+
+### Distributed runs (`coord.js`, on the Mini only)
+    node tests/arena/coord.js --batch reference --stage full --dry          # push the commit, check harness_hash on each worker
+    node tests/arena/coord.js --batch reference --stage full --chunk 48 --time-scale N
+    node tests/arena/coord.js --status --batch reference
+    node tests/arena/coord.js --stop                                        # every worker: bulk, runners, bots, server
+Workers in `workers.json` (gate always | idle; `node` per worker). It stops every worker (servers and bots) when the
+batch is done, on SIGTERM / an error, after 45 min with no new fight or no usable worker, or after 72 h; it never
+retries a chunk more than twice. The overnight reference run is the launchd agent `com.red.arena-coord` on the Mini
+(`~/red/minecraft/combat-climb/arena-coord.sh`, runs once; log `~/Library/Logs/red-arena-coord.log`); stop it with
+`launchctl bootout gui/$(id -u)/com.red.arena-coord`.
+
 ### Output (the dashboard's contract)
 `results/<batch>/meta.json`: batch, note, created, stage (screen | full), git_commit, code_hash, settings (resolved),
-suite_version, harness_hash, repeats, time_scale (+ plan_size, workers).
+suite_version, harness_hash, repeats, time_scale (+ plan_size, workers; kind "test" for validation batches).
 `results/<batch>/trials.jsonl` (and `exam.jsonl`), one line a fight: batch, trial_id, scenario, tier, env, blocks,
 companion, seed, repeat, at, duration, outcome (cleared | died | timeout | invalid), survived, mobs, kills (RED's own),
 health_left, lowest_health, damage_taken, damage_blocked, damage_dealt, hits_landed, hits_taken_by, golem_hits,
