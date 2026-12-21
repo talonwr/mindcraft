@@ -1496,7 +1496,10 @@ export async function towerFight(bot) {
         const eye = bot.entity.position.offset(0, 1.62, 0);
         const reach = (e) => e.position.offset(0, e.height ?? 1.8, 0).distanceTo(eye);
         const in_reach = near.filter(e => reach(e) <= 3.8);
-        const target = targetPicker(bot) === 'score'
+        // with bare fists the scored choice always: a fist recovers in 270 ms, inside a mob's 500 ms of invulnerability,
+        // and blows spread round the crowd killed none (horde10, no gear, 60 s: 0 kills of 10 with 85 damage dealt,
+        // 6-7 kills with 160 dealt scored)
+        const target = targetPicker(bot) === 'score' || !hasMeleeWeapon(bot)
             ? in_reach.filter(e => !justHit(bot, e)).sort((a, b) => targetScore(bot, b, in_reach) - targetScore(bot, a, in_reach))[0]
             : in_reach.sort((a, b) => reach(a) - reach(b))[0];
         if (target && now - last_swing >= cooldown) {
@@ -2198,6 +2201,22 @@ export async function defendSelf(bot, range=9, retreat_health=0) {
         if (!hasMeleeWeapon(bot) && outmatched(bot, enemy)) {
             log(bot, `Outmatched by ${enemy.name}, stopping defense.`);
             return false;
+        }
+        // (arena) archers on more sides than a shield covers: wall in and fight from a window (doorFight) before
+        // the ring has emptied the health bar, rather than walk at one of them across the others' fire. Hard blocks
+        // (cobblestone) count here, armed or not: against a ring there is no time to want soft ones.
+        // skeleton_ring, open field: iron 0/20 -> 6/6, diamond 1/12 -> 5/5 (PROGRESS.md). RED_RING_DOOR=0 turns it off
+        bot._ring_door = process.env.RED_RING_DOOR !== '0';
+        const ring_door = bot._ring_door && inCrossfire(bot) && shelterItems(bot).reduce((sum, i) => sum + i.count, 0) >= 12
+            && !world.getNearestEntityWhere(bot, e => e.name === 'creeper', 7);
+        if (!ring_door) bot._ring_door = false;
+        if (ring_door) {
+            attacked = true;
+            log(bot, 'Archers all round: walling in, fighting from a window.');
+            let held;
+            try { held = await doorFight(bot); } finally { bot._ring_door = false; }
+            if (held === 'interrupted' || bot.interrupt_code) return false;
+            if (isSheltered(bot)) return attacked;
         }
         await equipHighestAttack(bot);
         attacked = true;
@@ -5731,7 +5750,7 @@ function shelterItems(bot) {
     const armed = hasMeleeWeapon(bot);
     // what the bot was sent to collect (C's reserve) is used last: a life is worth ten blocks, but not when others will do
     const kept = (i) => bot.reserved_blocks?.get(i.name) > Date.now() ? 1 : 0;
-    return bot.inventory.items().filter(i => SHELTER_BLOCKS.test(i.name) && (!armed || hardness(i) <= 0.6)).sort((a, b) => kept(a) - kept(b) || hardness(a) - hardness(b));
+    return bot.inventory.items().filter(i => SHELTER_BLOCKS.test(i.name) && (!armed || hardness(i) <= 0.6 || bot._ring_door)).sort((a, b) => kept(a) - kept(b) || hardness(a) - hardness(b));
 }
 
 function solidAt(bot, pos) {
