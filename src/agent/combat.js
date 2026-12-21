@@ -2,6 +2,7 @@ import * as skills from './library/skills.js';
 import * as world from './library/world.js';
 import * as mc from '../utils/mcdata.js';
 import { faceForHit, noteHit } from './reflexes.js';
+import { S as FIGHT } from './fight/settings.js';
 import { say, execute } from './modes.js'; // (modes.js imports this file too: neither uses the other until a mode updates)
 
 // (z1) What to do about the enemies around the bot is one decision, and three modes act on it:
@@ -101,7 +102,7 @@ export const combat = {
             && !(agent.isIdle() && skills.canShoot(bot) && skills.walkerArrives(bot))) {
             const idle = agent.isIdle();
             return { owner: shooter, message: walkers.length ? `A ${walkers[0].name} coming! Shooting it on its way.` : `A ${flyers[0].name}! Shooting it down.`, run: async () => {
-                await skills.shootFlyers(agent.bot, skills.RETREAT_HEALTH, idle);
+                if (FIGHT.tactics.use_bow.on) await skills.shootFlyers(agent.bot, skills.RETREAT_HEALTH, idle);
             } };
         }
 
@@ -204,7 +205,7 @@ export const combat = {
         const go_on = travelling && !slow_ahead && (bot.health >= skills.RETREAT_HEALTH ? under_fire && (covered > 3.5 || now - combat.action_since < 2500 || unreachable_archer) // (the walk may have only just begun)
             : exposed);
         // (run) at a run the bot is getting away already, and forward: it turns back only when nearly dead
-        const retreat = flees && clear && (outmatched || (unreachable_archer && !go_on && !running) || (bot.health < (running ? 5 : skills.RETREAT_HEALTH) && now > combat.cornered_until && !go_on));
+        const retreat = flees && clear && (outmatched || (unreachable_archer && !go_on && !running) || (bot.health < (running ? FIGHT.reflexes.retreat_health_running : skills.RETREAT_HEALTH) && now > combat.cornered_until && !go_on));
         // with a shield, a creeper is never passed by: a hit in passing only lights it, and walking on leaves the
         // blast at the bot's back. without a shield, a close or lit creeper is also stopped for so the bot backs off
         const off_hand = bot.inventory.slots[45];

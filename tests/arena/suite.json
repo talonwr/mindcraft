@@ -1,0 +1,20 @@
+{
+ "suite_version": "2026-12-21.1",
+ "_note": "The trial suite every batch runs. A trial = enemies|gear|terrain|blocks|companion. Changing anything here is a new suite_version (and a new harness_hash). Pruning rules below are applied in order; each says why.",
+ "time_limit_s": 300,
+ "repeats": 3,
+ "screen_size": 50,
+ "dimensions": {
+  "enemies": ["horde5", "horde10", "horde20", "skeleton_ring", "creeper_skeleton", "golem_horde", "pillagers", "drowned_land", "endermen", "blazes", "ghast", "wither"],
+  "gear": ["none", "wood", "stone", "iron", "diamond", "netherite"],
+  "terrain": ["open", "forest", "water", "hills", "corridor"],
+  "blocks": ["blocks", "noblocks"],
+  "companion": ["none", "hiding", "novice", "average", "skilled"]
+ },
+ "prune": [
+  { "enemies": ["wither", "ghast", "blazes"], "gear": ["none", "wood", "stone"], "why": "flyers and the boss: without a shield and bow-grade gear the fight is decided before it starts" },
+  { "enemies": ["wither", "ghast", "blazes"], "terrain": ["corridor"], "why": "the corridor is roofed 3 high: a flyer summoned in it is inside the stone or cannot reach" },
+  { "enemies": ["ghast"], "companion": ["novice"], "why": "a ghast hovers 12 up: novice vs average makes no difference to a companion that cannot reach it (average and skilled kept)" }
+ ],
+ "exam": { "seed_set": "exam-2026-12-21", "repeats": 1, "_note": "held-out seeds (--exam): never used to keep or revert a batch" }
+}

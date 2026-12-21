@@ -4,12 +4,13 @@ import * as world from "./world.js";
 import pf from 'mineflayer-pathfinder';
 import Vec3 from 'vec3';
 import settings from "../../../settings.js";
+import { S as FIGHT } from "../fight/settings.js"; // (climb) what a batch may change: src/agent/fight/
 
 const blockPlaceDelay = settings.block_place_delay == null ? 0 : settings.block_place_delay;
 const useDelay = blockPlaceDelay > 0;
 
 // below this health, out of 20, the bot gets away from mobs instead of fighting them
-export const RETREAT_HEALTH = 8;
+export const RETREAT_HEALTH = FIGHT.reflexes.retreat_health; // (climb) was 8
 
 export function log(bot, message) {
     bot.output += message + '\n';
@@ -933,7 +934,7 @@ export async function shootFlyers(bot, retreat_health = 0, walkers = false) {
 // ---- eating to heal ----
 /** True when eating now would bring health back: hurt, not full, and something good to eat. */
 export function shouldEatToHeal(bot) {
-    return bot.health <= 12 && bot.food < 18 && !!foodItem(bot);
+    return bot.health <= FIGHT.reflexes.eat_health && bot.food < FIGHT.reflexes.eat_food_below && !!foodItem(bot);
 }
 
 /** Eats until the stomach is full enough for health to come back, or the food is gone. Whatever is wasted. */
@@ -1230,11 +1231,11 @@ async function duelRounds(bot, wanted = null, stay = false) {
 // ---- melee fighting --------------------------------------------------------------------------------------------
 
 const RANGED_MOBS = ['skeleton', 'stray', 'bogged', 'pillager', 'blaze', 'ghast', 'witch', 'drowned'];
-const RUSH_FROM = 20;           // an archer is rushed under direct control from this far, with no shield
+const RUSH_FROM = FIGHT.reflexes.rush_archer_from;           // an archer is rushed under direct control from this far, with no shield
 const RUSH_WEAVE_OUTSIDE = 5;   // further than this from it, the rush slants to one side and the other
 const RUSH_WEAVE_MS = 900;
-const SPRINT_OUTSIDE = 3.6;     // the last blocks into any melee are sprinted down to this distance
-const CHASE_FROM = 12;          // (y1b) an animal that can do no harm is run at under direct control from this far
+const SPRINT_OUTSIDE = FIGHT.reflexes.sprint_outside;     // the last blocks into any melee are sprinted down to this distance
+const CHASE_FROM = FIGHT.reflexes.chase_harmless_from;          // (y1b) an animal that can do no harm is run at under direct control from this far
 
 /** Milliseconds between swings that hit at full strength with what is held. */
 function swingCooldown(bot) {
@@ -1257,7 +1258,7 @@ function swingCooldown(bot) {
 // round it counts for more (the sweep hits them too). The one already fought keeps a small edge, so the bot
 // does not flick between two.
 export function targetPicker(bot) {
-    return settings.target_picker ?? process.env.RED_TARGET_PICKER ?? 'nearest';
+    return settings.target_picker ?? FIGHT.target.method;
 }
 const MOB_DPS = { zombie: 4.5, husk: 4.5, zombie_villager: 4.5, drowned: 4.5, zombified_piglin: 8, piglin: 8, piglin_brute: 19, hoglin: 9, zoglin: 9,
     vindicator: 19, wither_skeleton: 12, spider: 3, cave_spider: 3, enderman: 10, skeleton: 2.5, stray: 2.5, bogged: 2.5, pillager: 3, witch: 3,
@@ -1285,13 +1286,14 @@ export function targetScore(bot, e, others = null) {
     const dist = e.position.distanceTo(me);
     const hp = e.metadata?.[9] ?? MOB_MAX_HP[e.name] ?? 20;
     const hits = Math.max(1, Math.ceil(hp / handDamage(bot)));
-    let score = (MOB_DPS[e.name] ?? 3) / hits / (1 + Math.max(0, dist - 3) / 2);
+    const W = FIGHT.target.weights;
+    let score = (MOB_DPS[e.name] ?? 3) ** W.harm / hits ** W.blows_to_kill / (1 + Math.max(0, dist - 3) / 2) ** W.distance;
     if (dist <= 3.2 && justHit(bot, e)) score *= 0.3;
     if (others && /_sword$/.test(bot.heldItem?.name ?? '')) {
         const round = others.filter(o => o !== e && o.position.distanceTo(e.position) < 1.6).length;
-        score *= 1 + 0.35 * Math.min(round, 3);
+        score *= 1 + 0.35 * W.sweep * Math.min(round, 3);
     }
-    if (bot._pick_last === e.id) score *= 1.2;
+    if (bot._pick_last === e.id) score *= 1.2 ** W.keep_current;
     return score;
 }
 export function scoredTarget(bot, filter, range) {
@@ -1438,9 +1440,10 @@ function onPillar(bot) {
 export function shouldTower(bot) {
     if (!bot.entity.onGround || bot.entity.isInWater) return false;
     const { threat, other } = packThreat(bot, 12);
-    if (other || threat < 3 || (threat < 4.5 && armourPoints(bot) >= 12)) return false;
+    const P = FIGHT.tactics.pillar_up;
+    if (!P.on || other || threat < P.min_threat || (threat < P.min_threat_armoured && armourPoints(bot) >= P.armoured_points)) return false;
     if (onPillar(bot)) return true;
-    if (new pf.Movements(bot).countScaffoldingItems() < 3) return false;
+    if (new pf.Movements(bot).countScaffoldingItems() < P.min_blocks) return false;
     const feet = bot.entity.position.floored();
     for (let dy = 0; dy <= 5; dy++) {
         const block = bot.blockAt(feet.offset(0, dy, 0));
@@ -1605,7 +1608,8 @@ function roomToJump(bot) {
  */
 function critJump(bot, dist, dy, since, cooldown, jump_at, now, harmless) {
     if (harmless || !hasMeleeWeapon(bot) || !bot.entity.onGround || bot.entity.isInWater || bot.entity.isInLava || bot.entity.isInWeb) return false;
-    if (now - jump_at < 500 || since < cooldown - 330 || since > cooldown - 120 || dist > 3.9 || Math.abs(dy) > 1.2 || !roomToJump(bot)) return false;
+    const R = FIGHT.reflexes;
+    if (now - jump_at < 500 || since < cooldown - R.crit_jump_from_ms || since > cooldown - R.crit_jump_until_ms || dist > R.crit_jump_max_dist || Math.abs(dy) > 1.2 || !roomToJump(bot)) return false;
     const me = bot.entity.position;
     for (const [dx, dz] of [[1.3, 0], [-1.3, 0], [0, 1.3], [0, -1.3], [1, 1], [1, -1], [-1, 1], [-1, -1]])
         if (!safeToStand(bot, me.offset(dx, 0, dz))) return false;
@@ -1628,8 +1632,8 @@ export async function shieldToOffhand(bot) {
  * is within 80 degrees of it (one look covers both), else the threat. Down for the last 250 ms before the blow.
  */
 function shieldBlock(bot, target, since, cooldown, skip) {
-    if (process.env.RED_SHIELD_REFLEX !== '1' || skip || !shieldInOffhand(bot)) return null;
-    if (since >= cooldown - 250) return null;
+    if (!(FIGHT.reflexes.shield_block || process.env.RED_SHIELD_REFLEX === '1') || skip || !shieldInOffhand(bot)) return null;
+    if (since >= cooldown - FIGHT.reflexes.shield_drop_ms) return null;
     const me = bot.entity.position;
     let threat = null, best = Infinity;
     for (const e of Object.values(bot.entities)) {
@@ -1637,7 +1641,7 @@ function shieldBlock(bot, target, since, cooldown, skip) {
         const d = Math.hypot(e.position.x - me.x, e.position.z - me.z);
         if (Math.abs(e.position.y - me.y) > 2) continue;
         const lit = e.name === 'creeper' && (e.metadata?.[16] ?? -1) > 0;
-        if (e.name === 'creeper' ? (lit && d < 4) : d < 2.7) if (d < best) { best = d; threat = e; }
+        if (e.name === 'creeper' ? (lit && d < 4) : d < FIGHT.reflexes.shield_threat_range) if (d < best) { best = d; threat = e; }
     }
     if (!threat) return null;
     const ta = Math.atan2(target.position.x - me.x, target.position.z - me.z);
@@ -1889,7 +1893,7 @@ async function meleeFight(bot, pick, retreat_health = 0) {
                 // (r4) I-stacking (RED_ISTACK=1): with another walker near, back off slowly and step sideways away
                 // from the side it is on, so that it ends up behind the one being fought: the pack strings out in a line
                 // in front of the bot, a blow needs no big turn, and the sweep catches the next in line
-                else if (process.env.RED_ISTACK === '1' && (istack = istackStep(bot, target, me, side))) {
+                else if (FIGHT.tactics.istack.on && (istack = istackStep(bot, target, me, side))) {
                     if (dist < 2.8 && can(ahead.scaled(-1), 0.7) && can(ahead.scaled(-1), 1.4)) back = true;
                     else if (dist > 3.0) forward = can(ahead, 0.8);
                     if (istack.dir > 0 && can(side, 0.7) && can(side, 1.4)) right = true;
@@ -2280,8 +2284,8 @@ export async function defendSelf(bot, range=9, retreat_health=0) {
         // the ring has emptied the health bar, rather than walk at one of them across the others' fire. Hard blocks
         // (cobblestone) count here, armed or not: against a ring there is no time to want soft ones.
         // skeleton_ring, open field: iron 0/20 -> 6/6, diamond 1/12 -> 5/5 (PROGRESS.md). RED_RING_DOOR=0 turns it off
-        bot._ring_door = process.env.RED_RING_DOOR !== '0';
-        const ring_door = bot._ring_door && inCrossfire(bot) && shelterItems(bot).reduce((sum, i) => sum + i.count, 0) >= 12
+        bot._ring_door = FIGHT.tactics.wall_in.on;
+        const ring_door = bot._ring_door && inCrossfire(bot, FIGHT.tactics.wall_in.min_archers) && shelterItems(bot).reduce((sum, i) => sum + i.count, 0) >= FIGHT.tactics.wall_in.min_blocks
             && !world.getNearestEntityWhere(bot, e => e.name === 'creeper', 7);
         if (!ring_door) bot._ring_door = false;
         if (ring_door) {
@@ -5991,9 +5995,9 @@ async function healInShelter(bot, seconds = 25, health = 17) {
 }
 
 /** True when archers have the bot in sight from more sides than a shield covers. */
-function inCrossfire(bot) {
+function inCrossfire(bot, min_archers = 3) {
     const archers = archersInSight(bot, 32);
-    if (archers.length < 3) return false;
+    if (archers.length < min_archers) return false;
     return !shieldInOffhand(bot) || shieldFacing(bot, archers).spread > 1.2;
 }
 
@@ -7527,9 +7531,10 @@ export function archersAround(bot) {
     // (r4 merge) with blocks to wall in with, the window fight (doorFight, round 3) answers a ring; the run to a
     // corner (round 2) is for when there is nothing to build with
     // (counted as the ring door counts them: hard blocks too, which shelterItems leaves out for an armed bot)
-    if (process.env.RED_RING_DOOR !== '0' && bot.inventory.items().filter(i => SHELTER_BLOCKS.test(i.name)).reduce((sum, i) => sum + i.count, 0) >= 12) return false;
+    if (!FIGHT.tactics.corner_run.on) return false;
+    if (FIGHT.tactics.wall_in.on && bot.inventory.items().filter(i => SHELTER_BLOCKS.test(i.name)).reduce((sum, i) => sum + i.count, 0) >= FIGHT.tactics.wall_in.min_blocks) return false;
     const seeing = archersSeeing(bot, 24);
-    if (seeing.length < 3) return false;
+    if (seeing.length < FIGHT.tactics.corner_run.min_archers) return false;
     const me = bot.entity.position;
     const angles = seeing.map(e => Math.atan2(e.position.x - me.x, e.position.z - me.z)).sort((a, b) => a - b);
     let widest = 0;

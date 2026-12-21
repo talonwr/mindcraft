@@ -74,6 +74,9 @@ export class Observer {
             // a death message starts with the name; joins, leaves and advancements do too, and are not deaths
             if (text.startsWith(CONFIG.bot_name + ' ') && !/^\S+ (joined|left) the game|has (made the advancement|completed the challenge|reached the goal)/.test(text))
                 this.stats.death_messages.push(text);
+            // (climb) the companion's death
+            if (this.companion && text.startsWith(this.companion + ' ') && !/^\S+ (joined|left) the game|has (made the advancement|completed the challenge|reached the goal)/.test(text))
+                this.stats.companion_death_messages.push(text);
         });
     }
 
@@ -83,7 +86,7 @@ export class Observer {
 
     /** Starts counting for a fight. */
     begin() {
-        this.stats = { golem_hits: 0, hits_taken: 0, hits_taken_by: {}, hits_landed: 0, hits_landed_on: {}, death_messages: [] };
+        this.stats = { golem_hits: 0, hits_taken: 0, hits_taken_by: {}, hits_landed: 0, hits_landed_on: {}, death_messages: [], companion_hits_taken_by: {}, red_hits_on_companion: 0, companion_death_messages: [] };
     }
 
     end() {
@@ -104,6 +107,11 @@ export class Observer {
             s.hits_landed++;
             s.hits_landed_on[entity.name] = (s.hits_landed_on[entity.name] ?? 0) + 1;
             if (entity.name === 'iron_golem') s.golem_hits++;
+        }
+        if (this.companion && entity.username === this.companion) { // (climb) the companion: who hit it, and never RED
+            const by = red(cause) || red(direct) ? 'red' : cause?.username ?? cause?.name ?? direct?.name ?? `type#${packet.sourceTypeId}`;
+            s.companion_hits_taken_by[by] = (s.companion_hits_taken_by[by] ?? 0) + 1;
+            if (by === 'red') s.red_hits_on_companion++;
         }
         if (red(entity)) {
             s.hits_taken++;

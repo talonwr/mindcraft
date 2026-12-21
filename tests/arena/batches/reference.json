@@ -1,0 +1,17 @@
+{
+ "batch": "reference",
+ "note": "Today's fighting code with its constants as they were (2026-12-21): the difficulty baseline.",
+ "settings": {
+  "target": { "method": "nearest", "weights": { "harm": 1, "blows_to_kill": 1, "distance": 1, "sweep": 1, "keep_current": 1 } },
+  "reflexes": { "retreat_health": 8, "retreat_health_running": 5, "eat_health": 12, "eat_food_below": 18, "flee_distance": 20,
+   "crit_jump_from_ms": 330, "crit_jump_until_ms": 120, "crit_jump_max_dist": 3.9, "sprint_outside": 3.6, "rush_archer_from": 20,
+   "chase_harmless_from": 12, "shield_block": false, "shield_drop_ms": 250, "shield_threat_range": 2.7 },
+  "tactics": {
+   "pillar_up": { "on": true, "min_threat": 3, "min_threat_armoured": 4.5, "armoured_points": 12, "min_blocks": 3 },
+   "wall_in": { "on": true, "min_archers": 3, "min_blocks": 12 },
+   "corner_run": { "on": true, "min_archers": 3 },
+   "istack": { "on": false },
+   "use_bow": { "on": true }
+  }
+ }
+}

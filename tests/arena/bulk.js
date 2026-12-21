@@ -15,14 +15,22 @@ import { mkdirSync, existsSync, readFileSync, openSync, writeFileSync } from 'fs
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { summarizeCI } from './summary.js';
+import { execSync } from 'child_process';
+import { SUITE, trials, seedOf, screenTrials, harnessHash, expectedHarnessHash, LOCK_FILE, codeHash, validateBatch, readTrials } from './suite.js';
+import { resolveSettings } from '../../src/agent/fight/settings.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const argv = yargs(hideBin(process.argv))
     .option('workers', { type: 'number', default: 6 })
-    .option('scenarios', { type: 'string', demandOption: true })
-    .option('tiers', { type: 'string', demandOption: true })
+    .option('scenarios', { type: 'string' })
+    .option('tiers', { type: 'string' })
+    .option('stage', { choices: ['screen', 'full'], describe: '(climb) screen: the 50 hardest trials by the reference, once; full: the whole suite x repeats. Needs --batch (batches/<batch>.json)' })
+    .option('exam', { type: 'boolean', default: false, describe: '(climb) the held-out exam seeds instead (results/<batch>/exam.jsonl); never for keep/revert' })
+    .option('rehash', { type: 'boolean', default: false, describe: '(climb) a human-directed run: accept a changed harness and write its hash to harness.lock' })
+    .option('seed-set', { type: 'string', describe: '(climb) seeds from this set instead of the batch name (to pair two batches on the same seeds)' })
+    .option('only', { type: 'string', describe: '(climb) comma list of trial_ids to run (time-scale checks, smoke tests)' })
     .option('envs', { type: 'string', default: 'open' })
-    .option('repeats', { type: 'number', default: 10 })
+    .option('repeats', { type: 'number', describe: 'legacy runs: default 10; --stage full: default suite.json repeats' })
     .option('batch', { type: 'string', describe: 'short id: results go in results/<batch>/fights.jsonl with meta.json beside it' })
     .option('note', { type: 'string', default: '', describe: 'plain-English line for meta.json: what this batch tests (the dashboard shows it)' })
     .option('out', { type: 'string', describe: 'the JSONL every result is appended to (default results/<batch>/fights.jsonl)' })
@@ -42,9 +50,51 @@ if (argv['time-scale'] !== 1) { // (r4) every runner, bot and watcher on a clock
 }
 for (const kv of argv.set) { const i = String(kv).indexOf('='); process.env[String(kv).slice(0, i)] = String(kv).slice(i + 1); }
 if (!argv.batch && !argv.out) throw new Error('--batch or --out');
+let PLAN_FILE = null;
+if (argv.stage) { // ---- (climb) a batch: settings file, harness check, seeds, plan, meta.json ----
+    const bfile = path.join(here, 'batches', `${argv.batch}.json`);
+    if (!existsSync(bfile)) throw new Error(`no ${bfile}`);
+    const bdoc = JSON.parse(readFileSync(bfile, 'utf8'));
+    const errs = validateBatch(bdoc);
+    if (errs.length) throw new Error(`${bfile} fails batch.schema.json:\n  ${errs.join('\n  ')}`);
+    const hh = harnessHash(), want = expectedHarnessHash();
+    if (want !== hh) {
+        if (!argv.rehash) throw new Error(`harness_hash ${hh} differs from harness.lock (${want}): a locked file changed. A human-directed run may pass --rehash.`);
+        writeFileSync(LOCK_FILE, hh + '\n'); console.log(`harness.lock set to ${hh}`);
+    }
+    process.env.RED_BATCH_SETTINGS = bfile;
+    const settings = resolveSettings(bdoc);
+    const all = trials();
+    let picked, repeats, seed_set;
+    if (argv.exam) { picked = all; repeats = SUITE.exam.repeats; seed_set = SUITE.exam.seed_set; }
+    else if (argv.stage === 'screen') {
+        const ref = readTrials(JSON.parse(readFileSync(path.join(here, 'north-star.json'), 'utf8')).difficulty_weighting.reference_batch);
+        const { trialScores } = await import('./score.js');
+        picked = screenTrials(all, trialScores(ref)); repeats = 1; seed_set = argv.batch;
+    } else { picked = all; repeats = argv.repeats ?? SUITE.repeats; seed_set = argv.batch; }
+    if (argv['seed-set']) seed_set = argv['seed-set'];
+    if (argv.only) { const ids = argv.only.split(','); picked = all.filter(x => ids.includes(x.trial_id)); }
+    const plan = [];
+    for (let r = 0; r < repeats; r++) for (const x of picked) plan.push({ ...x, repeat: r, seed: seedOf(seed_set, x.trial_id, r) });
+    // interleave so every runner gets a mix (and the first hour covers every enemy kind)
+    const file = argv.exam ? 'exam.jsonl' : 'trials.jsonl';
+    argv.out = argv.out ?? path.join(here, 'results', argv.batch, file);
+    mkdirSync(path.join(here, 'results', argv.batch), { recursive: true });
+    PLAN_FILE = path.join(here, 'results', argv.batch, `plan-${argv.exam ? 'exam' : argv.stage}.json`);
+    writeFileSync(PLAN_FILE, JSON.stringify(plan));
+    const git = (c) => { try { return execSync(`git ${c}`, { cwd: path.join(here, '../..') }).toString().trim(); } catch { return ''; } };
+    const mf = path.join(here, 'results', argv.batch, 'meta.json');
+    const old = existsSync(mf) ? JSON.parse(readFileSync(mf, 'utf8')) : {};
+    const stage = old.stage === 'full' || argv.stage === 'full' ? 'full' : 'screen';
+    writeFileSync(mf, JSON.stringify({ batch: argv.batch, note: argv.note || bdoc.note || old.note || '', created: old.created ?? new Date().toISOString(), stage,
+        git_commit: git('rev-parse --short HEAD') + (git('status --porcelain -- src') ? '+dirty' : ''), code_hash: codeHash(settings), settings,
+        suite_version: SUITE.suite_version, harness_hash: hh, repeats: argv.stage === 'full' ? repeats : (old.repeats ?? repeats), time_scale: argv['time-scale'],
+        plan_size: plan.length, workers: argv.workers }, null, 1));
+    console.log(`batch ${argv.batch}: stage ${argv.stage}${argv.exam ? ' (exam)' : ''}, ${plan.length} trials planned, harness ${hh}`);
+}
 const out = path.resolve(argv.out ?? path.join(here, 'results', argv.batch, 'fights.jsonl'));
 mkdirSync(path.dirname(out), { recursive: true });
-const metaFile = path.join(path.dirname(out), 'meta.json');
+const metaFile = path.join(path.dirname(out), argv.stage ? 'bulk-meta.json' : 'meta.json');
 const oldMeta = existsSync(metaFile) ? JSON.parse(readFileSync(metaFile, 'utf8')) : {};
 writeFileSync(metaFile, JSON.stringify({ ...oldMeta, batch: argv.batch ?? path.basename(path.dirname(out)), label: argv.label, note: argv.note || oldMeta.note || '',
     scenarios: argv.scenarios, tiers: argv.tiers, envs: argv.envs, repeats: argv.repeats, workers: argv.workers, set: argv.set,
@@ -59,8 +109,8 @@ let stopping = false;
 // its own runs.jsonl, so nothing is run twice
 function startWorker(i) {
     const slot = argv['first-slot'] + i;
-    const args = [path.join(here, 'run.js'), '--slot', slot, '--shard', `${i + 1}/${argv.workers}`, '--scenarios', argv.scenarios,
-        '--tiers', argv.tiers, '--envs', argv.envs, '--repeats', argv.repeats, '--out', out, '--name', `${name}/w${slot}`,
+    const what = PLAN_FILE ? ['--plan', PLAN_FILE, '--batch', argv.batch] : ['--scenarios', argv.scenarios, '--tiers', argv.tiers, '--envs', argv.envs, '--repeats', argv.repeats ?? 10];
+    const args = [path.join(here, 'run.js'), '--slot', slot, '--shard', `${i + 1}/${argv.workers}`, ...what, '--out', out, '--name', `${name}/w${slot}`,
         '--max-time', argv['max-time'], '--label', argv.label, ...(argv.note ? ['--note', argv.note] : []), ...(argv.picker ? ['--picker', argv.picker] : [])].map(String);
     mkdirSync(path.join(here, 'results', name, `w${slot}`), { recursive: true });
     const log = openSync(path.join(here, 'results', name, `w${slot}`, 'runner.log'), 'a');
@@ -90,7 +140,7 @@ const all = lines();
 const mine = all.slice(before);
 const hours = (Date.now() - t0) / 3600000;
 console.log(`\n${mine.length} fights in ${(hours * 60).toFixed(1)} min with ${argv.workers} arenas: ${Math.round(mine.length / hours)} fights/hour`);
-console.log(summarizeCI(mine, `Bulk ${name}`));
+if (!PLAN_FILE) console.log(summarizeCI(mine, `Bulk ${name}`));
 writeFileSync(metaFile, JSON.stringify({ ...JSON.parse(readFileSync(metaFile, 'utf8')), finished: new Date().toISOString(), fights: lines().length,
     fights_per_hour: Math.round(mine.length / hours) }, null, 1));
 process.exit(0); // (the --minutes timer would keep it alive)

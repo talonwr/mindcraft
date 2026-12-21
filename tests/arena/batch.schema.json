@@ -1,0 +1,50 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "RED combat batch settings (tests/arena/batches/<batch>.json)",
+ "type": "object",
+ "required": ["batch", "settings"],
+ "additionalProperties": false,
+ "properties": {
+  "batch": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$" },
+  "note": { "type": "string" },
+  "settings": {
+   "type": "object", "additionalProperties": false,
+   "properties": {
+    "target": { "type": "object", "additionalProperties": false, "properties": {
+     "method": { "enum": ["nearest", "score"] },
+     "weights": { "type": "object", "additionalProperties": false, "properties": {
+      "harm": { "type": "number", "minimum": 0, "maximum": 3 },
+      "blows_to_kill": { "type": "number", "minimum": 0, "maximum": 3 },
+      "distance": { "type": "number", "minimum": 0, "maximum": 3 },
+      "sweep": { "type": "number", "minimum": 0, "maximum": 3 },
+      "keep_current": { "type": "number", "minimum": 0, "maximum": 3 } } } } },
+    "reflexes": { "type": "object", "additionalProperties": false, "properties": {
+     "retreat_health": { "type": "number", "minimum": 0, "maximum": 20 },
+     "retreat_health_running": { "type": "number", "minimum": 0, "maximum": 20 },
+     "eat_health": { "type": "number", "minimum": 0, "maximum": 20 },
+     "eat_food_below": { "type": "integer", "minimum": 1, "maximum": 20 },
+     "flee_distance": { "type": "number", "minimum": 4, "maximum": 40 },
+     "crit_jump_from_ms": { "type": "integer", "minimum": 0, "maximum": 1000 },
+     "crit_jump_until_ms": { "type": "integer", "minimum": 0, "maximum": 1000 },
+     "crit_jump_max_dist": { "type": "number", "minimum": 2, "maximum": 6 },
+     "sprint_outside": { "type": "number", "minimum": 0, "maximum": 8 },
+     "rush_archer_from": { "type": "number", "minimum": 0, "maximum": 40 },
+     "chase_harmless_from": { "type": "number", "minimum": 0, "maximum": 40 },
+     "shield_block": { "type": "boolean" },
+     "shield_drop_ms": { "type": "integer", "minimum": 0, "maximum": 1000 },
+     "shield_threat_range": { "type": "number", "minimum": 1, "maximum": 6 } } },
+    "tactics": { "type": "object", "additionalProperties": false, "properties": {
+     "pillar_up": { "type": "object", "additionalProperties": false, "properties": {
+      "on": { "type": "boolean" }, "min_threat": { "type": "number", "minimum": 0, "maximum": 20 },
+      "min_threat_armoured": { "type": "number", "minimum": 0, "maximum": 20 },
+      "armoured_points": { "type": "integer", "minimum": 0, "maximum": 20 }, "min_blocks": { "type": "integer", "minimum": 1, "maximum": 64 } } },
+     "wall_in": { "type": "object", "additionalProperties": false, "properties": {
+      "on": { "type": "boolean" }, "min_archers": { "type": "integer", "minimum": 1, "maximum": 20 }, "min_blocks": { "type": "integer", "minimum": 4, "maximum": 64 } } },
+     "corner_run": { "type": "object", "additionalProperties": false, "properties": {
+      "on": { "type": "boolean" }, "min_archers": { "type": "integer", "minimum": 1, "maximum": 20 } } },
+     "istack": { "type": "object", "additionalProperties": false, "properties": { "on": { "type": "boolean" } } },
+     "use_bow": { "type": "object", "additionalProperties": false, "properties": { "on": { "type": "boolean" } } } } }
+   }
+  }
+ }
+}

@@ -78,14 +78,9 @@ export const ENVIRONMENTS = {
             return { free: (dx) => Math.abs(dx) <= 2, ground: () => 0, place };
         },
     },
-
-    building: {
-        title: 'open field, RED given 64 more cobblestone (pillar, wall off, block sight)',
-        kit_extra: [['cobblestone', 64, 'hotbar.6']],
-        build: async () => open,
-    },
+    // (climb) 'building' (open + 64 cobblestone) dropped: building blocks are a dimension of the suite now (with 64 / without)
 };
-export const ENV_ORDER = ['open', 'forest', 'water', 'hills', 'corridor', 'building'];
+export const ENV_ORDER = ['open', 'forest', 'water', 'hills', 'corridor'];
 
 /** Where a mob of a scenario stands in a terrain: its spot, moved to the nearest free column if it is not free. */
 export function settle(terrain, at, taken = []) {

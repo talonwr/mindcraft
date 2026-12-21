@@ -3,6 +3,7 @@ import * as world from './library/world.js';
 import * as mc from '../utils/mcdata.js';
 import settings from './settings.js'
 import { actOnCombat, TRAVEL } from './combat.js';
+import { S as FIGHT } from './fight/settings.js';
 
 export async function say(agent, message) {
     agent.bot.modes.behavior_log += message + '\n';
@@ -146,7 +147,7 @@ const modes_list = [
                 // (from m5c) not out of a fight with archers behind a shield, mid-creeper-block, or already walled in
                 say(agent, 'I\'m dying!');
                 execute(this, agent, async () => {
-                    await skills.moveAway(bot, 20);
+                    await skills.moveAway(bot, FIGHT.reflexes.flee_distance);
                 });
             }
             else if (skills.shouldEatToHeal(bot) && Date.now() - (this.ate_at ?? 0) > 6000 && !world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), 3.5)

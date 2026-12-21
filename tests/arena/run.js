@@ -23,6 +23,8 @@ import { Recorder, toMp4 } from './recorder.js';
 import { summarize } from './summary.js';
 import { ENVIRONMENTS, ENV_ORDER, settle } from './environments.js';
 import { execSync } from 'child_process';
+import { Companion } from './companion.js';
+import { SUITE } from './suite.js';
 
 const argv = yargs(hideBin(process.argv))
     .option('suite', { type: 'string', describe: `a set of scenarios and tiers: ${Object.keys(SUITES).join(', ')}` })
@@ -40,14 +42,17 @@ const argv = yargs(hideBin(process.argv))
     .option('picker', { type: 'string', describe: 'RED_TARGET_PICKER for the bot: nearest (old) or score' })
     .option('label', { type: 'string', default: '', describe: 'a variant label stored with each result' })
     .option('note', { type: 'string', describe: 'plain-English line for meta.json: what this batch tests (shown on the dashboard)' })
+    .option('plan', { type: 'string', describe: '(climb) a plan file from bulk.js: [{trial_id, scenario, tier, env, blocks, companion, seed, repeat}]; results as trials.jsonl lines' })
+    .option('batch', { type: 'string', describe: '(climb) the batch name written into each trial line' })
     .strict().parse();
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const round1 = (v) => Math.round(v * 10) / 10;
 const suite = argv.suite ? SUITES[argv.suite] : null;
 if (argv.suite && !suite) throw new Error(`no suite ${argv.suite}`);
-const scenario_names = argv.scenarios ? argv.scenarios.split(',') : suite?.scenarios;
-const tier_names = argv.tiers ? argv.tiers.split(',') : suite?.tiers ?? TIER_ORDER;
+const PLAN = argv.plan ? JSON.parse(readFileSync(argv.plan, 'utf8')) : null;
+const scenario_names = PLAN ? [...new Set(PLAN.map(p => p.scenario))] : argv.scenarios ? argv.scenarios.split(',') : suite?.scenarios;
+const tier_names = PLAN ? [...new Set(PLAN.map(p => p.tier))] : argv.tiers ? argv.tiers.split(',') : suite?.tiers ?? TIER_ORDER;
 if (!scenario_names) throw new Error('give --suite or --scenarios');
 for (const s of scenario_names) if (!SCENARIOS[s]) throw new Error(`no scenario ${s}`);
 for (const t of tier_names) if (!TIERS[t]) throw new Error(`no tier ${t}`);
@@ -61,7 +66,7 @@ if (SLOT) {
     CONFIG.pgid_file = `agent${SLOT}.pgid`;
 }
 if (argv.picker) process.env.RED_TARGET_PICKER = argv.picker; // the bot's process inherits it
-const env_names = argv.envs.split(',');
+const env_names = PLAN ? [...new Set(PLAN.map(p => p.env))] : argv.envs.split(',');
 for (const e of env_names) if (!ENVIRONMENTS[e]) throw new Error(`no environment ${e}`);
 const git = (cmd) => { try { return execSync(`git ${cmd}`, { cwd: path.join(path.dirname(new URL(import.meta.url).pathname), '../..') }).toString().trim(); } catch { return ''; } };
 const COMMIT = git('rev-parse --short HEAD') + (git('status --porcelain -- src') ? '+dirty' : '');
@@ -81,7 +86,17 @@ const rcon = new Rcon(CONFIG.host, CONFIG.rcon_port, CONFIG.rcon_password);
 await rcon.connect();
 const run = (cmd) => rcon.run(cmd);
 const num = (reply) => { const m = String(reply).match(/(-?\d+(?:\.\d+)?)[a-z]?\s*$/i); return m ? Number(m[1]) : null; };
-const score = async (objective) => Number((await run(`scoreboard players get ${R} ${objective}`)).match(/has (-?\d+)/)?.[1] ?? 0);
+const score = async (objective, who = R) => Number((await run(`scoreboard players get ${who} ${objective}`)).match(/has (-?\d+)/)?.[1] ?? 0);
+// (climb) the companion player: a scripted bot, TalonSim<k> (companion.js), in the fights whose trial has one
+const C = `TalonSim${SLOT}`;
+const uuidOf = async (who) => (await run(`data get entity ${who} UUID`)).match(/\[I;\s*(-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+)\]/)?.slice(1).join(',');
+/** A death message without the player's name, lower case: 'shot by skeleton', 'slain by zombie', 'blown up by creeper'. */
+export function normalizeCause(msg, who) {
+    if (!msg) return null;
+    let s = msg.startsWith(who + ' ') ? msg.slice(who.length + 1) : msg;
+    s = s.replace(/^was /, '').replace(/ (using|whilst|while) .*$/, '').replace(/\bRED\d*\b/g, 'red').replace(/\bTalonSim\d*\b/g, 'companion');
+    return s.toLowerCase().trim();
+}
 // null when the reply is not a count (an RCON hiccup): read as 0 it ended fights as "cleared" with every mob alive
 const count = async (selector) => {
     const reply = String(await run(`execute if entity ${selector}`));
@@ -145,6 +160,7 @@ async function shutdown(code) {
     stopping = true;
     try { await run(`kill @e[type=!player,${box}]`); } catch { /* server gone */ }
     await agent.stop();
+    await companion?.stop();
     await observer.stop();
     rcon.close();
     process.exit(code);
@@ -159,6 +175,10 @@ await run(`forceload add ${CX - H - 2} ${CZ - H - 2} ${CX + H + 2} ${CZ + H + 2}
 console.log(`Starting ${R} (mock model, live modes) and ${CONFIG.cam_name}...`);
 await agent.start();
 await observer.start();
+const companion = PLAN?.some(p => p.companion !== 'none') ? new Companion({ host: CONFIG.host, port: CONFIG.port, username: C }) : null;
+if (companion) { await companion.start(); observer.companion = C; }
+const parkCompanion = async () => { if (!companion) return; companion.end(); await run(`gamemode spectator ${C}`); await run(`tp ${C} ${LOBBY[0]} ${LOBBY[1] + 30} ${LOBBY[2]}`); };
+await parkCompanion();
 await run(`gamemode spectator ${CONFIG.cam_name}`);
 await run(`tp ${CONFIG.cam_name} ${CX} ${Y + 22} ${CZ}`);
 const red_uuid = (await run(`data get entity ${R} UUID`)).match(/\[I;\s*(-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+)\]/)?.slice(1).join(',');
@@ -186,15 +206,16 @@ async function resetRed(kit) {
     for (const obj of ['ar_deaths', 'ar_dmg', 'ar_blocked', 'ar_kills', 'ar_golemkill', 'ar_dealt']) await run(`scoreboard players set ${R} ${obj} 0`);
 }
 
-async function runOne(scenario_name, tier_name, repeat, env_name = 'open') {
+async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial = null) {
     const scenario = SCENARIOS[scenario_name], tier = TIERS[tier_name], env = ENVIRONMENTS[env_name];
-    const seed = `${scenario_name}:${repeat}`; // the same places for every tier and every version of the code
-    const timeout = Math.min(scenario.timeout, argv['max-time'] ?? Infinity);
+    // (climb) a trial carries its own seed (fresh per batch, or the exam set) and the suite's fixed time limit
+    const seed = trial ? trial.seed : `${scenario_name}:${repeat}`; // the same places for every tier and every version of the code
+    const timeout = trial ? SUITE.time_limit_s : Math.min(scenario.timeout, argv['max-time'] ?? Infinity);
     const record = wantsVideo(scenario_name, repeat);
     if (!agent.inGame() && !await agent.waitInGame(60)) throw new Error(`${R} is not in the game. See ${agent.log_path}`);
 
     await run(`kill @e[type=!player,${box}]`);
-    const terrain = await buildArena(env_name, rng(`${env_name}:${repeat}`));
+    const terrain = await buildArena(env_name, rng(trial ? `${env_name}:${seed}` : `${env_name}:${repeat}`));
     await run(`tp ${CONFIG.cam_name} ${CX} ${Y + 22} ${CZ}`);
     let recorder = null, cam_timer = null;
     if (record) {
@@ -206,15 +227,35 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open') {
         const cam_t0 = Date.now();
         cam_timer = setInterval(() => observer.moveCamera({ x: CX + 0.5, y: Y + 1, z: CZ + 0.5 }, (Date.now() - cam_t0) / 1000, H), 66);
     }
-    await resetRed([...tier.kit, ...(scenario.kit_extra ?? []), ...(env.kit_extra ?? [])]);
+    // (climb) building blocks are a dimension of their own: 64 cobblestone, or none at all
+    const kit = trial ? [...tier.kit.filter(([item]) => item !== 'cobblestone'), ...(trial.blocks ? [['cobblestone', 64, 'hotbar.7']] : []), ...(scenario.kit_extra ?? [])]
+        : [...tier.kit, ...(scenario.kit_extra ?? []), ...(env.kit_extra ?? [])];
+    await resetRed(kit);
     await run(`kill @e[type=item,${box}]`);
 
     const random = rng(seed);
     const mobs = scenario.mobs(random);
     const taken = [];
+    const level = trial?.companion ?? 'none';
+    let comp_uuid = null;
+    if (level !== 'none' && companion) { // beside RED's start, in a 1-wide hole 2 deep when hiding
+        const spot = settle(terrain, [-2, -4], []); taken.push(spot.at);
+        const X = CX + spot.at[0], Z = CZ + spot.at[1], Yc = Y + spot.dy - (level === 'hiding' ? 2 : 0);
+        if (level === 'hiding') await run(`fill ${X} ${Yc} ${Z} ${X} ${Y + spot.dy - 1} ${Z} air`);
+        await run(`gamemode survival ${C}`); await run(`spawnpoint ${C} ${LOBBY.join(' ')}`);
+        await run(`tp ${C} ${X + 0.5} ${Yc} ${Z + 0.5}`); await run(`clear ${C}`);
+        const ckit = level === 'hiding' ? [] : kit.filter(([item]) => !/cobblestone|bow|arrow/.test(item));
+        for (const [item, n, slot] of ckit) await run(`item replace entity ${C} ${slot} with ${item} ${n}`);
+        await run(`effect give ${C} minecraft:instant_health 1 20 true`); await run(`effect give ${C} minecraft:saturation 1 20 true`);
+        await sleep(1200); await run(`effect clear ${C}`);
+        for (const obj of ['ar_deaths', 'ar_dmg', 'ar_blocked', 'ar_kills']) await run(`scoreboard players set ${C} ${obj} 0`);
+        comp_uuid = await uuidOf(C);
+        companion.begin(level);
+    }
+    let provoked = 0;
     for (const mob of mobs) {
         let nbt = mobNbt(mob);
-        if (mob.provoke && red_uuid) nbt = nbt.replace(/}$/, `,AngryAt:[I;${red_uuid}],AngerTime:2400}`);
+        if (mob.provoke && red_uuid) nbt = nbt.replace(/}$/, `,AngryAt:[I;${comp_uuid && level !== 'hiding' && provoked++ % 2 === 1 ? comp_uuid : red_uuid}],AngerTime:2400}`); // (climb) every other one at the companion
         const spot = settle(terrain, mob.at, taken); // the terrain's own place for it: out of trunks, water and rock
         taken.push(spot.at);
         const reply = await run(`summon ${mob.type} ${CX + spot.at[0] + 0.5} ${Y + (mob.dy ?? 0) + spot.dy} ${CZ + spot.at[1] + 0.5} ${nbt}`);
@@ -254,6 +295,14 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open') {
     const time = round1((Date.now() - t0) / 1000);
     await sleep(outcome === 'died' ? 1500 : 300); // the death message arrives
     const watched = observer.end();
+    let comp = null;
+    if (level !== 'none' && companion) {
+        const cdied = (await score('ar_deaths', C)) > 0, ch = num(await run(`data get entity ${C} Health`));
+        comp = { survived: !cdied, health_left: cdied ? 0 : round1(ch ?? 0), damage_taken: round1((await score('ar_dmg', C)) / 10),
+            hits_taken_by: watched.companion_hits_taken_by ?? {}, red_hits: watched.red_hits_on_companion ?? 0,
+            death_cause: cdied ? normalizeCause(watched.companion_death_messages?.[0] ?? 'died', C) : null };
+        await parkCompanion();
+    }
     kills = await score('ar_kills');
     const golem_killed = await score('ar_golemkill');
     const result = {
@@ -286,12 +335,27 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open') {
         } catch (err) { result.video = { error: err.message }; }
     }
     await run(`kill @e[type=!player,${box}]`);
+    if (trial) { // (climb) the trials.jsonl contract (README.md)
+        return { batch: argv.batch ?? '', trial_id: trial.trial_id, scenario: scenario_name, tier: tier_name, env: env_name, blocks: trial.blocks, companion: level,
+            seed, repeat, at: result.at, duration: result.duration, outcome: result.outcome, survived: result.survived, mobs: result.mobs, kills: result.kills,
+            health_left: result.health_left, lowest_health: result.lowest_health, damage_taken: result.damage_taken, damage_blocked: result.damage_blocked,
+            damage_dealt: result.damage_dealt, hits_landed: result.hits_landed, hits_taken_by: result.hits_taken_by, golem_hits: result.golem_hits,
+            death_cause: result.outcome === 'died' ? normalizeCause(result.death_cause, R) : null, turn_angle_mean: result.mean_turn_deg,
+            companion_survived: comp ? comp.survived : null, companion_health_left: comp?.health_left ?? null, companion_damage_taken: comp?.damage_taken ?? null,
+            companion_hits_taken_by: comp?.hits_taken_by ?? null, red_hits_on_companion: comp ? comp.red_hits : null, companion_death_cause: comp?.death_cause ?? null,
+            time_scale: TIME_SCALE, slot: SLOT, summoned: result.summoned, mobs_left: result.mobs_left, swings: result.swings, commit: COMMIT };
+    }
     return result;
 }
 
 // ---- the runs --------------------------------------------------------------------------------------------------
 const results = [...done_runs];
 let plan = [];
+if (PLAN) { // (climb) the plan from bulk.js: this runner's share, less what trials.jsonl already has
+    plan = PLAN.map(p => [p.scenario, p.tier, p.repeat, p.env, p]);
+    if (argv.shard) { const [k, n] = argv.shard.split('/').map(Number); plan = plan.filter((_, i) => i % n === k - 1); }
+    plan = plan.filter(([, , , , p]) => !done_runs.some(r => r.trial_id === p.trial_id && r.seed === p.seed));
+} else {
 for (let repeat = 0; repeat < argv.repeats; repeat++)
     for (const s of scenario_names) for (const e of env_names) for (const t of tier_names) plan.push([s, t, repeat, e]);
 if (argv.shard) { // the share is taken from the whole plan, so a runner started again takes up the same share
@@ -299,18 +363,19 @@ if (argv.shard) { // the share is taken from the whole plan, so a runner started
     plan = plan.filter((_, i) => i % n === k - 1);
 }
 plan = plan.filter(([s, t, repeat, e]) => !done_runs.some(r => r.scenario === s && r.tier === t && r.repeat === repeat && (r.env ?? 'open') === e));
+}
 writeFileSync(path.join(out_dir, argv.out ? 'runner.json' : 'meta.json'), JSON.stringify({ argv, note: argv.note ?? '', scenarios: scenario_names, tiers: tier_names, started: new Date().toISOString() }, null, 1));
 console.log(`${plan.length} runs (${done_runs.length} already in ${out_dir})`);
 try {
-    for (const [i, [s, t, repeat, e]] of plan.entries()) {
-        const result = await runOne(s, t, repeat, e);
+    for (const [i, [s, t, repeat, e, p]] of plan.entries()) {
+        const result = await runOne(s, t, repeat, e, p ?? null);
         results.push(result);
         appendFileSync(runs_file, JSON.stringify(result) + '\n');
         console.log(`[${i + 1}/${plan.length}] ${s} ${e} ${t} #${repeat}: ${result.outcome} health ${result.health_left} kills ${result.kills}/${result.mobs} ` +
             `dmg ${result.damage_taken} ${result.time_to_clear !== null ? `clear ${result.time_to_clear}s` : ''}${result.golem_hits ? ` GOLEM HITS ${result.golem_hits}` : ''}` +
             `${result.death_cause ? ` (${result.death_cause})` : ''}${result.video?.file ? ` video ${path.basename(result.video.file)}` : ''}${result.video?.error ? ` video error ${result.video.error}` : ''}`);
-        writeFileSync(path.join(out_dir, 'results.json'), JSON.stringify(results, null, 1));
-        writeFileSync(path.join(out_dir, 'summary.md'), summarize(results, `Arena results: ${name}`));
+        if (!PLAN) { writeFileSync(path.join(out_dir, "results.json"), JSON.stringify(results, null, 1));
+        writeFileSync(path.join(out_dir, "summary.md"), summarize(results, `Arena results: ${name}`)); }
     }
 } catch (err) {
     console.error(err);

@@ -1,0 +1,11 @@
+{
+ "_note": "Talon's north star: the per-trial score 0..1 is the weighted sum below. Killing the enemies matters most. With no companion its weight is spread over the others in proportion. A 'zero' rule makes the trial score 0. Changing this file needs no re-run: score.js recomputes from the raw trials.jsonl.",
+ "kills": 0.5,
+ "red_survived": 0.2,
+ "companion_survived": 0.2,
+ "health_left": 0.1,
+ "speed": 0,
+ "golem_hit": "zero",
+ "companion_hit_by_red": "zero",
+ "difficulty_weighting": { "reference_batch": "reference", "min_weight": 0.2 }
+}

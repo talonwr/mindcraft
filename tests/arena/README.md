@@ -73,3 +73,84 @@ moved to the nearest free column, never closer than 6 blocks to RED.
   mob harm per second / blows to kill from its health left, less for distance; i-frames respected; sweep bonus
   with a sword). `--picker` in run.js / bulk.js.
 - `RED_ARCHER_RUSH=1`: archers rushed at a weave with a shield too (candidate).
+
+## The auto-research loop (combat hill climb), phase 1: batches, the trial suite, the reference
+
+A **batch** is one setup of RED. It may change only (1) target choice, (2) reflex numbers, (3) tactic switches with
+their thresholds, all in `batches/<batch>.json` (checked against `batch.schema.json`: types, enums, min/max), and
+(4) the fighting code itself (`src/agent/fight/`). A **trial** is one world: `enemies|gear|terrain|blocks|companion`.
+Every batch runs the same suite (`suite.json`, `suite_version`).
+
+    # a batch: the 50 hardest trials (by the reference batch), once
+    node tests/arena/bulk.js --batch mybatch --stage screen --workers 6 [--note "one plain-English line"]
+    # the whole suite x repeats (suite.json: 3)
+    node tests/arena/bulk.js --batch mybatch --stage full --workers 6
+    # the held-out exam seeds (results/<batch>/exam.jsonl): never used to keep or revert
+    node tests/arena/bulk.js --batch mybatch --stage full --exam --workers 6
+    # score (north-star.json), and a paired comparison with a confidence interval and the trials that got worse
+    node tests/arena/score.js --batch mybatch --vs reference
+
+Options: `--only id1,id2` (some trial_ids), `--seed-set NAME` (seeds of another set, to pair two batches on the same
+seeds; default: the batch name, so every batch meets fresh seeds), `--minutes N`, `--time-scale N` (see below),
+`--rehash` (only on a run a human directed: accepts changed locked files and writes `harness.lock`). A rerun of the
+same batch and stage resumes (trial_id + seed already in trials.jsonl are skipped).
+
+### Settings (`src/agent/fight/settings.js`)
+RED's fight code reads its settings from the file in `RED_BATCH_SETTINGS` (bulk.js sets it to `batches/<batch>.json`)
+once at start; anything left out keeps the default. The defaults are the constants the code had on 2026-12-21: batch
+**reference** (`batches/reference.json` spells them out). Settings: `target.method` (nearest | score) and
+`target.weights` (exponents on the score picker's harm / blows-to-kill / distance terms, the sweep bonus and the
+keep-current edge; 1 = as before); `reflexes.*` (retreat health 8, retreat while running 5, eat at <= 12 health with
+hunger < 18, flee distance 20, crit-jump window 330..120 ms before the blow within 3.9 blocks, sprint-in outside 3.6,
+rush archers from 20, chase harmless from 12, shield block reflex off / drop 250 ms before the blow / threat within
+2.7); `tactics.*` (pillar_up on, threat >= 3 or >= 4.5 when armour >= 12, >= 3 blocks; wall_in on, >= 3 archers,
+>= 12 blocks; corner_run on, >= 3 archers; istack off; use_bow on). Not there yet (no code behind them, so no knob):
+kiting distance, strafing, break line of sight, charge archers (removed in r3), engage distance.
+`src/agent/fight/{targeting,reflexes,tactics}.js` are the entry points to the code each part of the settings drives;
+the code itself still sits in `library/skills.js`, `combat.js`, `modes.js` (moving it physically is phase 2).
+
+### The suite (`suite.json`, version 2026-12-21.1)
+enemies 12 x gear 6 x terrain 5 (open, forest, water edge, hills, corridor; "building" dropped) x blocks 2 (64
+cobblestone / none; replaces the *_nb tiers) x companion 5 = 3600, pruned to **3036 trials** (rules in the file, each
+with its reason): wither / ghast / blazes only iron+ and never in the roofed corridor; ghast without the novice
+companion. Fixed **5 minute** limit per trial. Food always; shield iron+; bow + arrows for blazes, ghast, wither.
+`suite.js` expands it (`trials()`), makes seeds (`sha256(seed_set|trial_id|repeat)`), picks the screen
+(`screenTrials`: the 50 lowest reference scores; before the reference has scores, a fixed stratified pick over every
+enemy kind), validates batch files and computes the hashes.
+
+### The companion (`companion.js`, a scripted mineflayer bot, not RED's code)
+`TalonSim<k>` in arena k, placed 4 blocks from RED's start, the same gear as RED (no blocks / bow) unless hiding.
+- `hiding`: in a 1-wide hole 2 deep, no gear, never fights (Talon in a hole while RED fights).
+- `novice`: wanders, turns to what is in reach and swings every 1.2 s, half of them at the air; under 10 health it
+  panics and sprints away from the nearest mob.
+- `average`: walks at the nearest hostile within 16 (pathfinder), hits with the sword at its pace, eats under 14,
+  backs off under 8.
+- `skilled`: as average, plus the most-hurt mob in reach first, crit jumps, shield up between swings, strafes, eats
+  under 16, backs off under 6.
+Mobs target it as any player (nearest, follow range 48); provoked endermen alternate between RED and it. Recorded per
+fight: companion_survived / health_left / damage_taken / hits_taken_by (`red` when RED hit it) / red_hits_on_companion /
+companion_death_cause. A hit by RED on the companion zeroes the trial's score.
+
+### Locked files and hashes
+`harness_hash` = sha256 over `suite.js` LOCKED (run.js, bulk.js, agent.js, config.js, observer.js, rcon.js,
+scenarios.js, environments.js, companion.js, suite.js, suite.json, score.js, batch.schema.json, server.sh,
+timescale.mjs, red_modes.json). bulk.js refuses a batch when it differs from `harness.lock` unless `--rehash`.
+north-star.json is not locked: re-tuning the score never needs a re-run. `code_hash` = sha256 over src/agent/fight/**,
+library/skills.js, combat.js, modes.js, reflexes.js and the resolved settings.
+
+### Output (the dashboard's contract)
+`results/<batch>/meta.json`: batch, note, created, stage (screen | full), git_commit, code_hash, settings (resolved),
+suite_version, harness_hash, repeats, time_scale (+ plan_size, workers).
+`results/<batch>/trials.jsonl` (and `exam.jsonl`), one line a fight: batch, trial_id, scenario, tier, env, blocks,
+companion, seed, repeat, at, duration, outcome (cleared | died | timeout | invalid), survived, mobs, kills (RED's own),
+health_left, lowest_health, damage_taken, damage_blocked, damage_dealt, hits_landed, hits_taken_by, golem_hits,
+death_cause ("slain by zombie", "shot by skeleton": the name taken out), turn_angle_mean, companion_survived (null
+with none), companion_health_left, companion_damage_taken, companion_hits_taken_by, red_hits_on_companion,
+companion_death_cause; plus time_scale, slot, summoned, mobs_left, swings, commit.
+`results/<batch>/plan-<stage>.json` (the plan), `bulk-meta.json` (throughput), `runners/w<k>/` (logs).
+
+### Score (`north-star.json`, `score.js`)
+Per trial 0..1 = 0.5 kills/mobs + 0.2 RED survived + 0.2 companion survived + 0.1 health/20 (+ speed, weight 0);
+with no companion its 0.2 is spread over the rest in proportion; golem hit or companion hit by RED = 0; invalid
+fights left out. Batch score = mean over its trials (mean over repeats first) weighted by difficulty
+max(0.2, 1 - reference's mean on that trial) (1 where the reference has none).
