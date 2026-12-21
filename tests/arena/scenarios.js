@@ -17,6 +17,10 @@ export const TIERS = {
     iron: { title: 'iron sword + iron armor + shield', kit: [['iron_sword', 1, 'hotbar.0'], ...armor('iron'), SHIELD, FOOD, BLOCKS] },
     diamond: { title: 'diamond sword + diamond armor + shield', kit: [['diamond_sword', 1, 'hotbar.0'], ...armor('diamond'), SHIELD, FOOD, BLOCKS] },
     netherite: { title: 'netherite sword + netherite armor + shield', kit: [['netherite_sword', 1, 'hotbar.0'], ...armor('netherite'), SHIELD, FOOD, BLOCKS] },
+    // (r4) the same kits without blocks: no pillar, no wall-in, so a horde is fought on the ground
+    none_nb: { title: 'no gear, no blocks', kit: [FOOD] },
+    iron_nb: { title: 'iron, no blocks', kit: [['iron_sword', 1, 'hotbar.0'], ...armor('iron'), SHIELD, FOOD] },
+    diamond_nb: { title: 'diamond, no blocks', kit: [['diamond_sword', 1, 'hotbar.0'], ...armor('diamond'), SHIELD, FOOD] },
 };
 export const TIER_ORDER = ['none', 'wood', 'stone', 'iron', 'diamond', 'netherite'];
 

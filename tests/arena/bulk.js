@@ -30,10 +30,16 @@ const argv = yargs(hideBin(process.argv))
     .option('picker', { type: 'string' })
     .option('max-time', { type: 'number', default: 90 })
     .option('minutes', { type: 'number', describe: 'stop the runners after this long (a fight under way is lost)' })
+    .option('time-scale', { type: 'number', default: 1, describe: 'game clock N x real time (server /tick rate 20N, bots on a scaled clock); every runner on the server must use the same' })
     .option('first-slot', { type: 'number', default: 1 })
     .option('set', { type: 'array', default: [], describe: 'KEY=VALUE environment for the bots (a candidate switched on by a variable)' })
     .strict().parse();
 
+if (argv['time-scale'] !== 1) { // (r4) every runner, bot and watcher on a clock N times as fast, the server at 20*N ticks
+    process.env.RED_TIME_SCALE = String(argv['time-scale']);
+    process.env.RED_TIME_EPOCH = String(Date.now());
+    process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --import ${path.join(here, 'timescale.mjs')}`.trim();
+}
 for (const kv of argv.set) { const i = String(kv).indexOf('='); process.env[String(kv).slice(0, i)] = String(kv).slice(i + 1); }
 if (!argv.batch && !argv.out) throw new Error('--batch or --out');
 const out = path.resolve(argv.out ?? path.join(here, 'results', argv.batch, 'fights.jsonl'));

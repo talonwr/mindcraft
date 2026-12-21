@@ -95,6 +95,9 @@ const GAMERULES = [['spawn_mobs', 'doMobSpawning', false], ['advance_time', 'doD
     ['immediate_respawn', 'doImmediateRespawn', true], ['keep_inventory', 'keepInventory', true], ['mob_griefing', 'mobGriefing', true],
     ['spawn_phantoms', 'doInsomnia', false], ['spawn_patrols', 'doPatrolSpawning', false], ['spawn_wandering_traders', 'doTraderSpawning', false],
     ['natural_health_regeneration', 'naturalRegeneration', true], ['show_death_messages', 'showDeathMessages', true]];
+// (r4) a scaled clock (tests/arena/timescale.mjs, preloaded when RED_TIME_SCALE is set): the server ticks as fast
+const TIME_SCALE = Number(process.env.RED_TIME_SCALE || 1);
+console.log(`tick rate: ${await run(`tick rate ${20 * TIME_SCALE}`)}`);
 for (const [rule, old, value] of GAMERULES) {
     const reply = await run(`gamerule ${rule} ${value}`);
     if (/^(Unknown|Incorrect)/.test(reply)) await run(`gamerule ${old} ${value}`);
@@ -121,7 +124,20 @@ async function buildArena(env_name = 'open', random = rng('open')) {
 }
 
 // ---- RED, and the camera ---------------------------------------------------------------------------------------
+// (r4) the bot appends one line per swing here (skills.noteSwing): time, yaw, target; turn angles are read back per fight
+process.env.RED_SWING_LOG = path.join(out_dir, 'swings.log');
 const agent = new Agent(out_dir);
+function swingStats(t0, t1) {
+    let lines = [];
+    try { lines = readFileSync(process.env.RED_SWING_LOG, 'utf8').split('\n').filter(Boolean).map(l => l.split(' ').map(Number)).filter(([t]) => t >= t0 && t <= t1); } catch { return { swings: 0, mean_turn_deg: null }; }
+    let sum = 0, n = 0;
+    for (let i = 1; i < lines.length; i++) {
+        if (lines[i][0] - lines[i - 1][0] > 2000) continue; // a new engagement, not a turn between two blows
+        let d = Math.abs(lines[i][1] - lines[i - 1][1]) % (2 * Math.PI); if (d > Math.PI) d = 2 * Math.PI - d;
+        sum += d; n++;
+    }
+    return { swings: lines.length, mean_turn_deg: n ? Math.round(sum / n * 180 / Math.PI) : null };
+}
 const observer = new Observer();
 let stopping = false;
 async function shutdown(code) {
@@ -241,8 +257,8 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open') {
     kills = await score('ar_kills');
     const golem_killed = await score('ar_golemkill');
     const result = {
-        scenario: scenario_name, env: env_name, tier: tier_name, repeat, seed, commit: COMMIT, label: argv.label,
-        picker: process.env.RED_TARGET_PICKER ?? 'nearest', slot: SLOT, summoned,
+        scenario: scenario_name, env: env_name, tier: tier_name, repeat, seed, commit: COMMIT, label: argv.label, time_scale: TIME_SCALE,
+        picker: process.env.RED_TARGET_PICKER ?? 'nearest', slot: SLOT, summoned, ...swingStats(t0, Date.now()),
         survived: outcome !== 'died', outcome,
         health_left: outcome === 'died' ? 0 : round1(health), lowest_health: round1(min_health),
         time_to_clear: outcome === 'cleared' ? time : null, duration: time,
