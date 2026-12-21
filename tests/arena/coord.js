@@ -106,7 +106,7 @@ function startChunk(w, c) {
     const f = `${resDir(w)}/chunk-${c.n}.txt`, rel = `tests/arena/results/${argv.batch}`; // (phase 2b) after the cd: paths from the checkout
     ssh(w, `mkdir -p ${resDir(w)} && printf '%s\\n' ${c.ids.map(x => `'${x}'`).join(' ')} > ${f}`);
     const env = `ARENA_HOME=${w.home}`;
-    ssh(w, `cd ${w.dir} && (${env} tests/arena/server.sh status | grep -q running || ${env} tests/arena/server.sh start >/dev/null 2>&1) && ` +
+    ssh(w, `cd ${w.dir} && (${env} tests/arena/server.sh status | grep -q '^running' || ${env} tests/arena/server.sh start >/dev/null 2>&1) && ` +
         `(${env} nohup ${nodeOf(w)} tests/arena/bulk.js --batch ${argv.batch} --stage ${argv.stage} --only-file ${rel}/chunk-${c.n}.txt --workers ${w.arenas} --time-scale ${argv['time-scale']} ` +
         `--repeats ${repeats} --plan-size ${ids.length * repeats}${argv.kind ? ` --kind ${argv.kind}` : ''}${argv.rehash ? ' --rehash' : ''}${argv.note ? ` --note '${String(argv.note).replace(/'/g, '')}'` : ''} ` +
         `>> ${rel}/coord-${w.name}.log 2>&1 & echo $! > ${rel}/coord.pid) && sleep 1 && ` +
