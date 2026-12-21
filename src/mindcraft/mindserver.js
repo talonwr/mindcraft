@@ -189,7 +189,10 @@ export function logoutAgent(agentName) {
 export function createMindServer(host_public = false, port = 8080, options = {}) {
     const app = express();
     server = http.createServer(app);
-    io = new Server(server);
+    // (arena time scale) engine.io-client compares the scaled Date.now() with its ping deadline: a long pingTimeout
+    // keeps it from closing a live socket when the game clock runs N times as fast (tests/arena/timescale.mjs)
+    const ts = Number(process.env.RED_TIME_SCALE || 1);
+    io = ts > 1 ? new Server(server, { pingInterval: 25000, pingTimeout: Math.ceil(25000 * (ts * 1.5 + 1)) }) : new Server(server);
     // options: bots_dir and sessions_dir put the working copy and the saves somewhere else, autosave_ms is how
     // often autosave saves, and agent_control stands in for what starts and stops agent processes
     sessions.setDirs({ bots: options.bots_dir, sessions: options.sessions_dir });

@@ -28,6 +28,7 @@ const argv = yargs(hideBin(process.argv))
     .option('exam', { type: 'boolean', default: false, describe: '(climb) the held-out exam seeds instead (results/<batch>/exam.jsonl); never for keep/revert' })
     .option('rehash', { type: 'boolean', default: false, describe: '(climb) a human-directed run: accept a changed harness and write its hash to harness.lock' })
     .option('seed-set', { type: 'string', describe: '(climb) seeds from this set instead of the batch name (to pair two batches on the same seeds)' })
+    .option('only-file', { type: 'string', describe: '(climb) file with trial_ids, one a line (a chunk from coord.js)' })
     .option('only', { type: 'string', describe: '(climb) comma list of trial_ids to run (time-scale checks, smoke tests)' })
     .option('envs', { type: 'string', default: 'open' })
     .option('repeats', { type: 'number', describe: 'legacy runs: default 10; --stage full: default suite.json repeats' })
@@ -73,6 +74,7 @@ if (argv.stage) { // ---- (climb) a batch: settings file, harness check, seeds, 
         picked = screenTrials(all, trialScores(ref)); repeats = 1; seed_set = argv.batch;
     } else { picked = all; repeats = argv.repeats ?? SUITE.repeats; seed_set = argv.batch; }
     if (argv['seed-set']) seed_set = argv['seed-set'];
+    if (argv['only-file']) argv.only = readFileSync(argv['only-file'], 'utf8').split('\n').map(x => x.trim()).filter(Boolean).join(',');
     if (argv.only) { const ids = argv.only.split(','); picked = all.filter(x => ids.includes(x.trial_id)); }
     const plan = [];
     for (let r = 0; r < repeats; r++) for (const x of picked) plan.push({ ...x, repeat: r, seed: seedOf(seed_set, x.trial_id, r) });
@@ -126,6 +128,34 @@ for (let i = 0; i < argv.workers; i++) {
     done.push(startWorker(i));
     await new Promise(r => setTimeout(r, 4000)); // the bots join one after another, not all at once
 }
+// (climb phase 2) adaptive pacer: the server's tick rate goes up to 20*N while MSPT leaves room, held in a band,
+// backed off when the server cannot keep up. The bots' clocks follow the ticks the server actually runs
+// (timescale.mjs), so the pacer changes speed, never the fight.
+const pace = { rates: [], mspt: [] };
+let pacer = null;
+if (argv['time-scale'] !== 1) {
+    const { Rcon } = await import('../challenges/lib/rcon.js');
+    const { CONFIG } = await import('./config.js');
+    const rc = new Rcon(CONFIG.host, CONFIG.rcon_port, CONFIG.rcon_password);
+    await rc.connect();
+    const maxRate = 20 * argv['time-scale'];
+    let r = maxRate;
+    await rc.run(`tick rate ${r}`);
+    pacer = setInterval(async () => {
+        try {
+            const q = await rc.run('tick query');
+            const m = /average time per tick[^\d]*([\d.]+)/i.exec(String(q).replace(/§./g, '')) || /([\d.]+)\s*ms/.exec(String(q).replace(/§./g, ''));
+            const mspt = m ? Number(m[1]) : NaN;
+            if (!Number.isFinite(mspt)) return;
+            const budget = 1000 / r;
+            let next = r;
+            if (mspt > 0.9 * budget) next = Math.max(20, Math.floor(r * 0.85));       // behind: back off
+            else if (mspt < 0.6 * budget && r < maxRate) next = Math.min(maxRate, Math.ceil(r * 1.1)); // room: raise
+            if (next !== r) { r = next; await rc.run(`tick rate ${r}`); }
+            pace.rates.push(r); pace.mspt.push(mspt);
+        } catch (e) {}
+    }, 3000);
+}
 const stopAll = () => { if (stopping) return; stopping = true; for (const k of kids) if (k.exitCode === null) k.kill('SIGTERM'); };
 process.on('SIGINT', stopAll);
 process.on('SIGTERM', stopAll);
@@ -142,5 +172,7 @@ const hours = (Date.now() - t0) / 3600000;
 console.log(`\n${mine.length} fights in ${(hours * 60).toFixed(1)} min with ${argv.workers} arenas: ${Math.round(mine.length / hours)} fights/hour`);
 if (!PLAN_FILE) console.log(summarizeCI(mine, `Bulk ${name}`));
 writeFileSync(metaFile, JSON.stringify({ ...JSON.parse(readFileSync(metaFile, 'utf8')), finished: new Date().toISOString(), fights: lines().length,
-    fights_per_hour: Math.round(mine.length / hours) }, null, 1));
+    fights_per_hour: Math.round(mine.length / hours),
+    ...(pace.rates.length ? { tick_rate_mean: Math.round(pace.rates.reduce((a, b) => a + b, 0) / pace.rates.length), mspt_mean: +(pace.mspt.reduce((a, b) => a + b, 0) / pace.mspt.length).toFixed(2) } : {}) }, null, 1));
+if (pacer) clearInterval(pacer);
 process.exit(0); // (the --minutes timer would keep it alive)
