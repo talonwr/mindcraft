@@ -1584,6 +1584,12 @@ async function meleeFight(bot, pick, retreat_health = 0) {
         while (true) {
             if (bot.interrupt_code) return finish('interrupted');
             if (retreat_health && bot.health < retreat_health) return finish('hurt');
+            // (arena) archers have come up all round while the bot runs at one: it stops, so the next round takes it
+            // out of the middle of them (skeleton_ring: the run at the first went on to 7 health before the corner)
+            if (Date.now() - (bot._ring_check ?? 0) > 400) {
+                bot._ring_check = Date.now();
+                if (!bot.in_duel && bot.modes?.isOn?.('aggression') && archersAround(bot)) return finish('ring');
+            }
             const target = pick();
             if (!target) return finish('done');
             const me = bot.entity.position;
@@ -2145,6 +2151,7 @@ export async function defendSelf(bot, range=9, retreat_health=0) {
         await equipHighestAttack(bot);
         attacked = true;
         const outcome = await meleeFight(bot, meleePick, retreat_health);
+        if (outcome === 'ring') { log(bot, 'Archers all round, out of the middle first.'); return false; }
         if (outcome === 'hurt') {
             log(bot, `Stopped fighting at ${Math.round(bot.health)} health, too hurt to go on.`);
             return false;
@@ -7270,4 +7277,114 @@ export function standsOpen(bot, block) {
     // shut, a door's panel runs across the way it faces: north and south along x, east and west along z
     const along_x = (facing === 'north' || facing === 'south') !== (open === true);
     return frame_x ? !along_x : along_x;
+}
+
+/** (arena) The archers that have the bot in sight within range. */
+export function archersSeeing(bot, range = 24) {
+    const me = bot.entity.position;
+    return Object.values(bot.entities).filter(e => RANGED_MOBS.includes(e.name) && mc.isHostile(e) && !aloft(bot, e)
+        && e.position.distanceTo(me) < range && archerSees(bot, e, me));
+}
+
+/**
+ * (arena) Archers on all sides: a shield stops only what comes from in front, so in the middle of a ring of
+ * skeletons it stopped one arrow in twenty and the bot died at every tier (skeleton_ring, baseline 0/6). It runs
+ * out of the ring the way that leaves them all behind it, to a wall and along it into a corner, and there turns
+ * the shield to them: every archer is now in front. It hits what comes into reach, eats when hurt with none in
+ * reach, and they shoot into each other's backs. Done when fewer than three have it in sight.
+ */
+export async function shieldCorner(bot, max_ms = 120000) {
+    const began = Date.now();
+    const me = () => bot.entity.position;
+    const away = () => {
+        // away from all of them: the sum of the ways from each to the bot, the near ones counting most
+        let x = 0, z = 0;
+        const all = archersSeeing(bot, 32);
+        for (const e of all) {
+            const dx = me().x - e.position.x, dz = me().z - e.position.z, d = Math.max(1, Math.hypot(dx, dz));
+            x += dx / (d * d); z += dz / (d * d);
+        }
+        if (Math.hypot(x, z) < 0.02 && all.length) {
+            // dead centre of the ring: out through the widest gap between them
+            const angles = all.map(e => Math.atan2(e.position.x - me().x, e.position.z - me().z)).sort((a, b) => a - b);
+            let best = 0, best_gap = -1;
+            for (let i = 0; i < angles.length; i++) {
+                const next = i + 1 < angles.length ? angles[i + 1] : angles[0] + 2 * Math.PI;
+                if (next - angles[i] > best_gap) { best_gap = next - angles[i]; best = angles[i] + best_gap / 2; }
+            }
+            return { x: Math.sin(best), z: Math.cos(best) };
+        }
+        const n = Math.hypot(x, z) || 1;
+        return { x: x / n, z: z / n };
+    };
+    bot.in_duel = true; // the shield reflex leaves the shield and the facing to this
+    try {
+        // out of the ring: sprint away from them, sliding along a wall into the corner, until the bot stops getting anywhere
+        bot.deactivateItem();
+        let still_since = 0, last = me().clone();
+        const dir = away();
+        while (Date.now() - began < 9000) {
+            if (bot.interrupt_code) return 'interrupted';
+            // a diagonal into the wall slides along it to the corner
+            const d = { x: dir.x + Math.sign(dir.x || 1) * 0.6, z: dir.z + Math.sign(dir.z || 1) * 0.6 };
+            await bot.look(Math.atan2(-d.x, -d.z), 0, true);
+            bot.setControlState('forward', true);
+            bot.setControlState('sprint', true);
+            bot.setControlState('jump', !!bot.entity.isCollidedHorizontally && !wallAhead(bot));
+            await new Promise(r => setTimeout(r, 100));
+            const moved = me().distanceTo(last);
+            last = me().clone();
+            if (moved < 0.05) { if (!still_since) still_since = Date.now(); if (Date.now() - still_since > 400) break; }
+            else still_since = 0;
+        }
+        bot.clearControlStates();
+        bot.modes?.pause?.('unstuck'); // standing in the corner is not being stuck: unstuck took it out into the open
+        // the stand: shield up and turned to the middle of them; a hit at whatever comes into reach
+        let last_swing = 0, last_eat = 0;
+        while (Date.now() - began < max_ms) {
+            if (bot.interrupt_code) return 'interrupted';
+            const seeing = archersSeeing(bot, 32);
+            if (seeing.length < 3) return 'done';
+            const near = Object.values(bot.entities).filter(e => mc.isHostile(e) && e.position.distanceTo(me()) < 3.2)
+                .sort((a, b) => a.position.distanceTo(me()) - b.position.distanceTo(me()))[0];
+            const now = Date.now();
+            if (near && now - last_swing >= swingCooldown(bot)) {
+                await equipHighestAttack(bot);
+                await bot.lookAt(near.position.offset(0, (near.height ?? 1.8) * 0.85, 0), true);
+                bot.deactivateItem();
+                try { bot.attack(near); } catch (err) { /* gone */ }
+                last_swing = Date.now();
+            } else if (!near && bot.health < 12 && now - last_eat > 4000 && shouldEatToHeal(bot)) {
+                await eatNow(bot); // the shield is down for the meal: only when nothing is in reach
+                await equipHighestAttack(bot);
+                last_eat = Date.now();
+            }
+            if (!near) {
+                let x = 0, y = 0, z = 0;
+                for (const e of seeing) { x += e.position.x; y += e.position.y + 1.5; z += e.position.z; }
+                await bot.lookAt(me().offset(x / seeing.length - me().x, y / seeing.length - me().y, z / seeing.length - me().z), true);
+                if (shieldInOffhand(bot) && !bot.usingHeldItem) bot.activateItem(true);
+            }
+            await new Promise(r => setTimeout(r, 50));
+        }
+        return 'timeout';
+    } finally {
+        bot.clearControlStates();
+        try { bot.deactivateItem(); } catch (err) { /* nothing held */ }
+        bot.in_duel = false;
+    }
+}
+
+function wallAhead(bot) { return true; } // walls are not jumped: the slide along one is what takes the bot to the corner
+
+/** (arena) Three or more archers have the bot in sight, from more than a third of the way round it, and it has a shield to turn to them. */
+export function archersAround(bot) {
+    if (!shieldInOffhand(bot)) return false;
+    const seeing = archersSeeing(bot, 24);
+    if (seeing.length < 3) return false;
+    const me = bot.entity.position;
+    const angles = seeing.map(e => Math.atan2(e.position.x - me.x, e.position.z - me.z)).sort((a, b) => a - b);
+    let widest = 0;
+    for (let i = 0; i < angles.length; i++) widest = Math.max(widest, (i + 1 < angles.length ? angles[i + 1] : angles[0] + 2 * Math.PI) - angles[i]);
+    return widest < Math.PI * 4 / 3;
 }

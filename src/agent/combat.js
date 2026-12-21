@@ -119,6 +119,15 @@ export const combat = {
             } };
         }
 
+        // (arena) archers on all sides: out of the middle of them to a corner, where the shield faces them all
+        if (goes && !running && now - (combat.corner_at ?? 0) > 1000 && skills.archersAround(bot)) {
+            combat.corner_at = now;
+            return { owner: 'aggression', message: 'Archers all round! Getting them all in front of my shield.', run: async () => {
+                await skills.shieldCorner(agent.bot);
+                combat.corner_at = Date.now();
+            } };
+        }
+
         // (y1a) phantoms about and no bow: the sword is the answer, in the hand before one swoops. The reflex
         // that hits a phantom in reach hits with whatever is held
         if (agent.isIdle() && !skills.canShoot(bot) && skills.hasMeleeWeapon(bot) && !/sword|_axe/.test(bot.heldItem?.name ?? '')
