@@ -1246,6 +1246,60 @@ function swingCooldown(bot) {
     return 270; // a fist
 }
 
+// ---- (arena) target choice: the scoring picker ----------------------------------------------------------------
+// The old choice (picker "nearest") is a creeper within 6, then a heavy hitter, then the nearest. The scoring
+// picker (setting target_picker, or RED_TARGET_PICKER, = "score") still takes a creeper within 6 first, and
+// otherwise weighs each enemy by the harm a second it does, over the blows it still takes to kill with what is in
+// the hand (from its health left), less for the steps to reach it: finishing one that is nearly dead stops its
+// harm soonest. A mob just hit is invulnerable for 10 ticks: it counts for little while another is in reach, and
+// a blow is not thrown at it (a fist recovers in a quarter second, inside that). With a sword, one with others
+// round it counts for more (the sweep hits them too). The one already fought keeps a small edge, so the bot
+// does not flick between two.
+export function targetPicker(bot) {
+    return settings.target_picker ?? process.env.RED_TARGET_PICKER ?? 'nearest';
+}
+const MOB_DPS = { zombie: 4.5, husk: 4.5, zombie_villager: 4.5, drowned: 4.5, zombified_piglin: 8, piglin: 8, piglin_brute: 19, hoglin: 9, zoglin: 9,
+    vindicator: 19, wither_skeleton: 12, spider: 3, cave_spider: 3, enderman: 10, skeleton: 2.5, stray: 2.5, bogged: 2.5, pillager: 3, witch: 3,
+    creeper: 20, slime: 4, magma_cube: 6, silverfish: 1.5, endermite: 3, blaze: 3, evoker: 6, ravager: 18, warden: 30 };
+const MOB_MAX_HP = { zombie: 20, husk: 20, drowned: 20, skeleton: 20, stray: 20, creeper: 20, spider: 16, enderman: 40, vindicator: 24, pillager: 24, witch: 26, piglin_brute: 50, wither_skeleton: 20, blaze: 20 };
+const WEAPON_DAMAGE = { wooden: 4, golden: 4, stone: 5, iron: 6, diamond: 7, netherite: 8 };
+const IFRAME_MS = 480;
+function handDamage(bot) {
+    const name = bot.heldItem?.name ?? '';
+    const base = WEAPON_DAMAGE[name.split('_')[0]];
+    if (name.endsWith('_sword')) return base ?? 4;
+    if (name.endsWith('_axe')) return (base ?? 4) + 3;
+    return 1;
+}
+export function justHit(bot, entity) {
+    return Date.now() - (bot._hit_at?.get(entity.id) ?? 0) < IFRAME_MS;
+}
+export function noteSwing(bot, entity) {
+    (bot._hit_at ??= new Map()).set(entity.id, Date.now());
+}
+export function targetScore(bot, e, others = null) {
+    const me = bot.entity.position;
+    const dist = e.position.distanceTo(me);
+    const hp = e.metadata?.[9] ?? MOB_MAX_HP[e.name] ?? 20;
+    const hits = Math.max(1, Math.ceil(hp / handDamage(bot)));
+    let score = (MOB_DPS[e.name] ?? 3) / hits / (1 + Math.max(0, dist - 3) / 2);
+    if (dist <= 3.2 && justHit(bot, e)) score *= 0.3;
+    if (others && /_sword$/.test(bot.heldItem?.name ?? '')) {
+        const round = others.filter(o => o !== e && o.position.distanceTo(e.position) < 1.6).length;
+        score *= 1 + 0.35 * Math.min(round, 3);
+    }
+    if (bot._pick_last === e.id) score *= 1.2;
+    return score;
+}
+export function scoredTarget(bot, filter, range) {
+    const me = bot.entity.position;
+    const all = Object.values(bot.entities).filter(e => e !== bot.entity && e.isValid !== false && e.position.distanceTo(me) <= range && filter(e));
+    let best = null, best_score = -1;
+    for (const e of all) { const sc = targetScore(bot, e, all); if (sc > best_score) { best = e; best_score = sc; } }
+    if (best) bot._pick_last = best.id;
+    return best;
+}
+
 /** True when the bot could stand at a spot: floor under it, nothing solid or harmful in it. */
 function safeToStand(bot, pos) {
     const below = bot.blockAt(pos.offset(0, -1, 0)), feet = bot.blockAt(pos), head = bot.blockAt(pos.offset(0, 1, 0));
@@ -1441,10 +1495,13 @@ export async function towerFight(bot) {
         } else quiet_since = 0;
         const eye = bot.entity.position.offset(0, 1.62, 0);
         const reach = (e) => e.position.offset(0, e.height ?? 1.8, 0).distanceTo(eye);
-        const target = near.filter(e => reach(e) <= 3.8).sort((a, b) => reach(a) - reach(b))[0];
+        const in_reach = near.filter(e => reach(e) <= 3.8);
+        const target = targetPicker(bot) === 'score'
+            ? in_reach.filter(e => !justHit(bot, e)).sort((a, b) => targetScore(bot, b, in_reach) - targetScore(bot, a, in_reach))[0]
+            : in_reach.sort((a, b) => reach(a) - reach(b))[0];
         if (target && now - last_swing >= cooldown) {
             await bot.lookAt(target.position.offset(0, (target.height ?? 1.8) * 0.9, 0), true);
-            try { bot.attack(target); } catch (err) { /* gone */ }
+            try { bot.attack(target); noteSwing(bot, target); } catch (err) { /* gone */ }
             last_swing = now;
         } else if (!target && now - last_eat > 3000 && shouldEatToHeal(bot)) {
             await eatNow(bot);
@@ -1651,7 +1708,7 @@ async function meleeFight(bot, pick, retreat_health = 0) {
                     // nowhere to go: the only thing left is to kill it before it goes off
                     if (dist <= 3.1 && now - last_swing >= swingCooldown(bot) && (!lit || (!back && !right && !left))) {
                         await weaponInHand(bot);
-                        bot.attack(target);
+                        bot.attack(target); noteSwing(bot, target);
                         last_swing = bot._last_swing = Date.now();
                     }
                     last_pos = me.clone();
@@ -1713,11 +1770,11 @@ async function meleeFight(bot, pick, retreat_health = 0) {
                 if (now - jump_at < 600) bot.setControlState('sprint', false);
                 const falling = !ground && bot.entity.velocity.y < -0.08;
                 const rising = now - jump_at < 550 && !falling && dist > 2.2; // the fall is waited for, but not with the enemy in the bot's face
-                if (dist <= 3.2 && Math.abs(dy) <= 2.5 && since >= cooldown && (falling || !rising)) {
+                if (dist <= 3.2 && Math.abs(dy) <= 2.5 && since >= cooldown && (falling || !rising) && !(targetPicker(bot) === 'score' && justHit(bot, target))) {
                     await weaponInHand(bot);
                     await bot.lookAt(target.position.offset(0, (target.height ?? 1.8) * 0.8, 0), true);
                     if (process.env.CRIT_DEBUG) console.log(`[crit] follow hit ${target.name} d${dist.toFixed(1)} ground ${ground} vy ${bot.entity.velocity.y.toFixed(2)} jump_ago ${now - jump_at} since ${since} can ${can_crit} sprint ${bot.getControlState('sprint')}`);
-                    bot.attack(target);
+                    bot.attack(target); noteSwing(bot, target);
                     last_swing = bot._last_swing = Date.now();
                     bot._follow_swings = (bot._follow_swings ?? 0) + 1;
                     if (falling) bot._crit_swings = (bot._crit_swings ?? 0) + 1;
@@ -1787,11 +1844,11 @@ async function meleeFight(bot, pick, retreat_health = 0) {
                 bot.setControlState('jump', hop || !!(forward && stuck_since && now - stuck_since > 250));
                 const falling = !ground && bot.entity.velocity.y < -0.08;
                 const rising = now - jump_at < 550 && !falling && dist > 2.2; // a jump is on and its fall still to come (not waited for with the enemy in the bot's face)
-                if (dist <= 3.1 && since >= cooldown && (falling || !rising)) {
+                if (dist <= 3.1 && since >= cooldown && (falling || !rising) && !(targetPicker(bot) === 'score' && justHit(bot, target))) {
                     await weaponInHand(bot);
                     if (falling) bot.setControlState('sprint', false);
                     if (process.env.CRIT_DEBUG) console.log(`[crit] hit ${target.name} d${dist.toFixed(1)} ground ${ground} vy ${bot.entity.velocity.y.toFixed(2)} jump_ago ${now - jump_at} since ${since} can ${can_crit} room ${roomToJump(bot)} water ${bot.entity.isInWater}`);
-                    bot.attack(target);
+                    bot.attack(target); noteSwing(bot, target);
                     last_swing = bot._last_swing = Date.now();
                     if (falling) bot._crit_swings = (bot._crit_swings ?? 0) + 1;
                     bot._swings = (bot._swings ?? 0) + 1;
@@ -2079,6 +2136,9 @@ export async function defendSelf(bot, range=9, retreat_health=0) {
     // or fight a spider, with its back to a vindicator
     const level = (e) => Math.abs(e.position.y - bot.entity.position.y) < 2.5;
     const pickEnemy = () => world.getNearestEntityWhere(bot, e => e.name === 'creeper' && Math.abs(e.position.y - bot.entity.position.y) < 3, 6)
+        // (arena) the scoring picker in place of "heavy hitter, then nearest" (see targetScore); fists too
+        ?? (targetPicker(bot) === 'score' ? scoredTarget(bot, entity => mc.isHostile(entity) && !aloft(bot, entity) && !farCube(bot, entity) && !RANGED_MOBS.includes(entity.name)
+            && entity.name !== 'creeper' && level(entity), 6.5) : null)
         ?? world.getNearestEntityWhere(bot, entity => hasMeleeWeapon(bot) && (WALKERS[entity.name] ?? 0) >= 2 && mc.isHostile(entity) && level(entity)
             && (entity.position.distanceTo(bot.entity.position) < 6.5 || arrivesSoon(bot, entity)), 14)
         ?? world.getNearestEntityWhere(bot, entity => hasMeleeWeapon(bot) && mc.isHostile(entity) && !aloft(bot, entity) && !farCube(bot, entity) && !RANGED_MOBS.includes(entity.name) && level(entity), 5.5)
