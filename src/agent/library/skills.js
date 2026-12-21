@@ -7460,7 +7460,8 @@ export function archersAround(bot) {
     if (!shieldInOffhand(bot)) return false;
     // (r4 merge) with blocks to wall in with, the window fight (doorFight, round 3) answers a ring; the run to a
     // corner (round 2) is for when there is nothing to build with
-    if (process.env.RED_RING_DOOR !== '0' && shelterItems(bot).reduce((sum, i) => sum + i.count, 0) >= 12) return false;
+    // (counted as the ring door counts them: hard blocks too, which shelterItems leaves out for an armed bot)
+    if (process.env.RED_RING_DOOR !== '0' && bot.inventory.items().filter(i => SHELTER_BLOCKS.test(i.name)).reduce((sum, i) => sum + i.count, 0) >= 12) return false;
     const seeing = archersSeeing(bot, 24);
     if (seeing.length < 3) return false;
     const me = bot.entity.position;
