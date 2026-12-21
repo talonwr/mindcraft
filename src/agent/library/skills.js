@@ -1422,7 +1422,9 @@ export async function towerFight(bot) {
     }
     const top = bot.entity.position.y;
     await equipHighestAttack(bot);
-    const cooldown = bot.heldItem?.name?.endsWith('_axe') ? 1050 : 650;
+    // (arena) the weapon in the hand sets the pace: a fist recovers in a quarter second, and swung at a sword's pace
+    // it did a third of the damage it could (no gear, horde10: 0 kills in 120 s from the top)
+    const cooldown = swingCooldown(bot);
     const began = Date.now();
     let quiet_since = 0, last_swing = 0, last_health = bot.health, hits = 0, last_eat = 0;
     while (Date.now() - began < 90000) {
@@ -1439,7 +1441,10 @@ export async function towerFight(bot) {
         } else quiet_since = 0;
         const eye = bot.entity.position.offset(0, 1.62, 0);
         const reach = (e) => e.position.offset(0, e.height ?? 1.8, 0).distanceTo(eye);
-        const target = near.filter(e => reach(e) <= 3.8).sort((a, b) => reach(a) - reach(b))[0];
+        // (arena) the most hurt in reach first: blows spread round the crowd killed none of them (168 damage dealt
+        // by fists, 2 of 10 zombies dead)
+        const hp = (e) => e.metadata?.[9] ?? 20;
+        const target = near.filter(e => reach(e) <= 3.8).sort((a, b) => hp(a) - hp(b) || reach(a) - reach(b))[0];
         if (target && now - last_swing >= cooldown) {
             await bot.lookAt(target.position.offset(0, (target.height ?? 1.8) * 0.9, 0), true);
             try { bot.attack(target); } catch (err) { /* gone */ }
