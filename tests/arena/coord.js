@@ -118,6 +118,8 @@ function startChunk(w, c) {
 const key = (r) => `${r.trial_id}|${r.seed}|${r.repeat}`;
 function merge() {
     if (!PRIMARY) return;
+    if (!WORKERS.some(w => w !== PRIMARY)) // (phase 2b) only the primary: nothing to pull, just count its lines
+        return Number(ssh(PRIMARY, `cat ${resDir(PRIMARY)}/trials.jsonl 2>/dev/null | wc -l`, { ok: true }) || 0);
     const prim = ssh(PRIMARY, `cat ${resDir(PRIMARY)}/trials.jsonl 2>/dev/null || true`, { ok: true, timeout: 120000 });
     const have = new Set(prim.split('\n').filter(Boolean).map(l => { try { return key(JSON.parse(l)); } catch { return ''; } }));
     for (const w of WORKERS) {
