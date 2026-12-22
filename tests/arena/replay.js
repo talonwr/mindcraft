@@ -75,7 +75,9 @@ export function keyMoments(tl) {
         frames.push({ t: r1((gap[0] + gap[1]) / 2), label: 'mid' });
     }
     const out = [];
-    for (const f of frames.sort((a, b) => a.t - b.t)) if (!out.some(o => Math.abs(o.t - f.t) < 0.4)) out.push({ ...f, t: r1(f.t) });
+    const PRI = ['death', 'damage-spike', 'first-contact', 'last-kill', 'before-death', 'start', 'end', 'first-kill', 'mid'];
+    for (const f of [...frames].sort((a, b) => PRI.indexOf(a.label) - PRI.indexOf(b.label))) if (!out.some(o => Math.abs(o.t - f.t) < 1)) out.push({ ...f, t: r1(f.t) });
+    out.sort((a, b) => a.t - b.t);
     return { first_contact, spike, kills, death, frames: out.slice(0, 8) };
 }
 
@@ -244,6 +246,8 @@ async function main() {
     rsh(`cd ${SMOKE.dir} && ARENA_HOME="$ARENA_HOME" tests/arena/worker-clean.sh >/dev/null 2>&1${argv['keep-raw'] ? '' : `; ${runs.map(r => `rm -rf ${r.rel}/raw ${r.rel}/profiles`).join('; ')}`}`, { ok: true, timeout: 120000 });
     result.minutes = +((Date.now() - t_start) / 60000).toFixed(1);
     result.start_error = startErr; result.timed_out = timedOut;
+    const o = result.original?.outcome, n = result.sides[0]?.trial_line?.outcome;
+    if (o && n && o !== n) result.note = `the replay ${n === 'died' ? 'died' : `ended ${n}`} where the original ${o === 'died' ? 'died' : `ended ${o}`}: a fight is not deterministic (the mobs' AI, the machine, the time scale ${scale} vs ${result.original.time_scale}); replay again or try --repeat / --time-scale ${result.original.time_scale}`;
     result.ok = !startErr && !timedOut && result.sides.every(s => s.timeline && s.video && s.frames?.length);
     const a = result.sides[0] ?? {};
     Object.assign(result, { summary: a.summary ?? null, timeline: a.timeline ?? null, frames: a.frames ?? [], video: a.video ?? null, vs: result.sides[1] ? { batch: vs, summary: result.sides[1].summary, timeline: result.sides[1].timeline, frames: result.sides[1].frames, video: result.sides[1].video } : undefined });

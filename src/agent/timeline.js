@@ -38,8 +38,9 @@ export function installTimeline(bot, agent) {
     // ---- hits: the damage_event says who, the health that follows says how much
     const lastHp = new Map(); // entity id -> health last seen
     const lastHitBy = new Map(); // entity id -> {by, at}
-    const pending = new Map(); // entity id -> [event lines waiting for their damage]
-    const flush = (id, dmg) => { for (const l of pending.get(id) ?? []) { l.dmg = dmg; write(l); } pending.delete(id); };
+    const pending = new Map(); // entity id -> [event lines waiting for their damage], oldest first
+    // a drop in health is the oldest waiting hit's damage; a hit with no drop within 300 ms was stopped (shield, armour, i-frames)
+    const settle = (id, dmg) => { const q = pending.get(id); if (!q?.length) return; const l = q.shift(); l.dmg = dmg; write(l); if (!q.length) pending.delete(id); };
     bot._client.on('damage_event', (p) => {
         const e = bot.entities[p.entityId]; if (!e || !near(e, 32)) return;
         const cause = p.sourceCauseId > 0 ? bot.entities[p.sourceCauseId - 1] : null;
@@ -56,19 +57,20 @@ export function installTimeline(bot, agent) {
         else return;
         line.age = ageNow(); line.t = Date.now();
         const id = isRed(e) ? 'red' : e.id;
-        if (!pending.has(id)) { pending.set(id, []); setTimeout(() => pending.has(id) && flush(id, 0), 300); } // blocked / absorbed: no drop
+        if (!pending.has(id)) pending.set(id, []);
         pending.get(id).push(line);
+        setTimeout(() => { const q = pending.get(id); if (q?.includes(line)) { q.splice(q.indexOf(line), 1); line.dmg = 0; write(line); if (!q.length) pending.delete(id); } }, 300);
     });
     let redHp = null;
     bot.on('health', () => {
         const h = bot.health;
-        if (redHp !== null && h < redHp && pending.has('red')) flush('red', r1(redHp - h));
+        if (redHp !== null && h < redHp) settle('red', r1(redHp - h));
         redHp = h;
     });
     bot.on('entityUpdate', (e) => {
         const h = hpOf(e); if (h === null) return;
         const was = lastHp.get(e.id); lastHp.set(e.id, h);
-        if (was !== undefined && h < was && pending.has(e.id)) flush(e.id, r1(was - h));
+        if (was !== undefined && h < was) settle(e.id, r1(was - h));
     });
     bot.on('entityDead', (e) => {
         if (!e || isRed(e) || !near(e, 32)) return;
