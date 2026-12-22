@@ -675,7 +675,7 @@ function topUp(openScreeners) {
     const waitingFull = inFlight(['waiting-full']).sort((a, b) => rank(b) - rank(a));
     for (const B of waitingFull.slice(0, Math.max(0, argv['max-fulls'] - fulls))) {
         toFull(B);
-        ledger({ event: 'full-queued', batch: B.id, screen_wmean: B.screen?.wmean, medium_wmean: B.medium?.wmean ?? null }); log(`${B.id}: to the full stage (medium ${B.medium ? `+${B.medium.wmean}` : '-'})`);
+        ledger({ event: 'full-queued', batch: B.id, screen_wmean: B.screen?.wmean, medium_wmean: B.medium?.wmean ?? null }); log(`${B.id}: to the full stage (medium weighted ${B.medium ? `${B.medium.wmean >= 0 ? '+' : ''}${B.medium.wmean}` : '-'})`);
     }
     // promote the best screen-passers to the medium stage, at most --max-mediums queued or running at once
     const mediums = inFlight(['medium-queued', 'medium-running']).length;
