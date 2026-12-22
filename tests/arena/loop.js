@@ -251,7 +251,7 @@ function memOf(w) {
     const free = Number((/(\d+)%/.exec(out) || [])[1]), swap = Number((/used = ([\d.]+)M/.exec(out) || [])[1]);
     return { free, swap };
 }
-function gate(w) {
+function gate(w, busy = false) { // busy: a chunk runs there (memory is then the guard's job, at its own limits)
     const night = nightKey();
     if (!reach(w)) return { open: false, why: 'unreachable' };
     if (w.guard?.latch) { // a memory / swap trip tonight keeps this worker off until tomorrow night
@@ -272,7 +272,7 @@ function gate(w) {
             if (!(free >= (w.min_free_pct ?? 40))) why.push(`memory free ${free}%`);
             return { open: !why.length, why: why.join(', ') };
         }
-        if (w.guard?.start_free_pct) {
+        if (w.guard?.start_free_pct && !busy) {
             const m = memOf(w);
             if (!(m.free >= w.guard.start_free_pct)) return { open: false, why: `memory free ${m.free}% < ${w.guard.start_free_pct}% to start` };
             const base = n?.swap_base;
@@ -500,7 +500,7 @@ while (!stopping) {
         const gates = {};
         for (const w of live) {
             const cur = running.get(w.name);
-            const g = gate(w); gates[w.name] = g;
+            const g = gate(w, !!cur); gates[w.name] = g;
             const up = g.why !== 'unreachable';
             if (up && w.pending_push) { try { pushCode(w); w.pending_push = false; stopWorker(w, 'first contact'); } catch (e) { g.open = false; g.why = 'push failed'; } }
             if (cur) {
