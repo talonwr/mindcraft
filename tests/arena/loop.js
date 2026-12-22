@@ -11,8 +11,12 @@
 //
 // 1. Difficulty per trial = max(0.2, 1 - the reference batch's mean score) (score.js / north-star.json).
 // 2. Screen = the 50 hardest trials by the reference (suite.js screenTrials), on ONE fixed seed set
-//    (SCREEN_SEED_SET) for every candidate and for the incumbent, so the comparison is paired seed for seed. The
-//    exam seed set (suite.json exam) is never run or read here.
+//    (SCREEN_SEED_SET) for every candidate and for the incumbent, so the comparison is paired seed for seed.
+//    Medium (lab, 2026-12-22) = ~300 informative trials (reference mean 0.1..0.9, not in the screen, spread over the
+//    scenarios: S.medium_ids, picked once) x 1 on its own seed set (MEDIUM_SEED_SET), on any worker, machine-matched
+//    against the incumbent's medium like a screen. Order: screen pass -> 'waiting' -> medium -> 'waiting-full' -> full.
+//    The exam seed set (suite.json exam) is run here only for the lab manager: each new incumbent and the one before it,
+//    on the fulls worker, into results/<exam job>/exam.jsonl; it never feeds a keep / revert decision.
 // 3. A candidate = the incumbent's settings with 1-3 knobs moved (or one coordinate step), valid against the
 //    schema, written to batches/<id>.json with _meta {parent, ...}.
 // 4. Screen (1 repeat): difficulty-weighted paired mean difference vs the incumbent's screen > --screen-margin ->
@@ -39,7 +43,13 @@ import { trialScore, trialScores, NORTH } from './score.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, '../..');
-const argv = { poll: 30, 'max-hours': 72, 'stall-minutes': 45, 'screen-chunk': 25, 'full-chunk': 48, 'screen-margin': 0.01, 'max-waiting': 3, 'max-fulls': 2 };
+const argv = { poll: 30, 'max-hours': 72, 'stall-minutes': 45, 'screen-chunk': 25, 'full-chunk': 48, 'screen-margin': 0.01, 'max-waiting': 3, 'max-fulls': 2,
+    'medium-chunk': 25, 'max-mediums': 4, 'medium-margin': 0, 'medium-ci-floor': -0.04, 'exam-chunk': 48, 'exam-order': 'first' };
+// medium pass: paired mean > medium-margin AND weighted > medium-margin AND the 95% CI's lower bound > medium-ci-floor.
+// Why -0.04 and not -0.01: a medium fight's paired difference has sd ~0.33 on these trials (measured 2026-12-22 on
+// loop-0015 / loop-0032's full fights vs the reference, same seeds, mid-range trials), so over 300 trials the CI is
+// +-0.038; a floor of -0.01 would need a mean of +0.028, about 3x the effects fulls are finding (+0.008..+0.010), and
+// would pass a true +0.01 only ~1 time in 6. Waiting-full setups go to the full run best medium first.
 for (let i = 2; i < process.argv.length; i++) {
     const k = process.argv[i].replace(/^--/, ''), v = process.argv[i + 1];
     if (['status', 'test', 'ignore-window', 'dry', 'no-ref-sync'].includes(k)) argv[k] = true;
@@ -52,8 +62,10 @@ const LEDGER = path.join(STATE_DIR, 'ledger.jsonl');
 const STATE_FILE = path.join(STATE_DIR, 'state.json');
 const PREFIX = TEST ? (argv.prefix ? `looptest-${argv.prefix}` : 'looptest') : 'loop';
 const SCREEN_SEED_SET = 'climb-screen-1';
+const MEDIUM_SEED_SET = 'climb-medium-1';
 const FULL_SEED_SET = 'reference';
-if ([SCREEN_SEED_SET, FULL_SEED_SET].includes(SUITE.exam.seed_set)) throw new Error('the exam seed set is held out');
+const EXAM_SEED_SET = SUITE.exam.seed_set, EXAM_REPEATS = SUITE.exam.repeats ?? 1;
+if ([SCREEN_SEED_SET, MEDIUM_SEED_SET, FULL_SEED_SET].includes(EXAM_SEED_SET)) throw new Error('the exam seed set is held out');
 mkdirSync(STATE_DIR, { recursive: true });
 
 const TZ = 'America/Phoenix';
@@ -116,7 +128,7 @@ let S = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : 
 if (argv.status) {
     if (!S) { console.log('no loop state yet'); process.exit(0); }
     console.log(`started ${S.started}; incumbent ${S.incumbent.id} (screen ${S.incumbent.screen_batch}, full ${S.incumbent.full_batch}); sigma ${S.opt.sigma.toFixed(3)}; ${Object.keys(S.batches).length} batches`);
-    for (const b of Object.values(S.batches)) console.log(`  ${b.id.padEnd(14)} ${b.status.padEnd(13)} parent ${String(b.parent).padEnd(10)} screen ${b.screen ? b.screen.wmean.toFixed(3) : '-'} full ${b.full ? `${b.full.mean.toFixed(3)} [${b.full.ci.map(x => x.toFixed(3)).join(', ')}]` : '-'}  ${b.diff_text ?? ''}`);
+    for (const b of Object.values(S.batches)) console.log(`  ${b.id.padEnd(14)} ${b.status.padEnd(15)} parent ${String(b.parent).padEnd(10)} screen ${b.screen ? b.screen.wmean.toFixed(3) : '-'} medium ${b.medium ? `${b.medium.mean.toFixed(3)} w ${b.medium.wmean.toFixed(3)}` : '-'} full ${b.full ? `${b.full.mean.toFixed(3)} [${b.full.ci.map(x => x.toFixed(3)).join(', ')}]` : '-'}  ${b.diff_text ?? ''}`);
     process.exit(0);
 }
 
@@ -206,6 +218,24 @@ const SCREEN_IDS = (() => {
 })();
 const FULL_IDS = TEST ? (S?.full_ids ?? [...refScores.keys()].filter(id => !SCREEN_IDS.includes(id)).slice(0, argv['full-size'] ?? 2)) : ALL_IDS;
 const FULL_REPEATS = TEST ? 1 : SUITE.repeats;
+// (lab) the medium list: not in the screen; the reference's mean on it between 0.1 and 0.9 (it can move either way);
+// round-robin over the scenarios (suite order), inside each the highest difficulty weight (lowest reference mean)
+// first, ties by trial_id; up to --medium-size (300; --test 2). Picked once and kept in the state (S.medium_ids).
+function pickMedium(n) {
+    const screen = new Set(SCREEN_IDS), by = new Map();
+    for (const t of ALL) {
+        const m = refScores.get(t.trial_id);
+        if (screen.has(t.trial_id) || m === undefined || !(m > 0.1 && m < 0.9)) continue;
+        by.set(t.scenario, [...(by.get(t.scenario) ?? []), t.trial_id]);
+    }
+    const lists = [...by.values()].map(l => l.sort((a, b) => (weight(b) - weight(a)) || (a < b ? -1 : a > b ? 1 : 0)));
+    const out = [];
+    for (let i = 0; out.length < n; i++) { let any = false; for (const l of lists) if (i < l.length && out.length < n) { out.push(l[i]); any = true; } if (!any) break; }
+    return out;
+}
+const MEDIUM_IDS = S?.medium_ids ?? pickMedium(argv['medium-size'] ?? (TEST ? 2 : 300));
+// (lab) the exam: the whole suite (--test: the test's full trials) x suite.json exam.repeats on the exam seed set
+const EXAM_IDS = TEST ? FULL_IDS : ALL_IDS;
 const refDoc = JSON.parse(readFileSync(path.join(here, 'batches', `${REF}.json`), 'utf8'));
 const now = () => new Date().toISOString();
 function writeBatch(id, settings, parent, note, extra = {}) {
@@ -226,6 +256,7 @@ function newBatch(id, settings, parent, how, extra = {}) {
 if (!S) {
     rngState = 20261221;
     S = { started: now(), test: TEST, screen_ids: SCREEN_IDS, full_ids: TEST ? FULL_IDS : undefined, screen_seed_set: SCREEN_SEED_SET, full_seed_set: FULL_SEED_SET,
+        medium_ids: MEDIUM_IDS, medium_seed_set: MEDIUM_SEED_SET,
         next: 0, rng: rngState, opt: { sigma: 0.12, coord: { i: 0, dir: 1 } }, seen: [JSON.stringify(refDoc.settings)], batches: {},
         incumbent: null, nights: {}, errors: 0, fights_seen: 0, last_progress: Date.now() };
     const base = nextId(); // the incumbent's screen on the screen seeds: the reference's settings
@@ -237,8 +268,16 @@ if (!S) {
     save();
 }
 rngState = S.rng;
-log(`loop ${TEST ? '(TEST) ' : ''}started ${S.started}; incumbent ${S.incumbent.id}; screen ${SCREEN_IDS.length} trials (${SCREEN_SEED_SET}); full ${FULL_IDS.length} x ${FULL_REPEATS} (${FULL_SEED_SET}); workers ${WORKERS.map(w => `${w.name}:${w.arenas}`).join(' ')}; reference ${refLines.length} fights`);
-if (argv.dry) { for (let i = 0; i < 5; i++) { const c = propose(S.incumbent.settings); console.log(c.how, JSON.stringify(diffOf(S.incumbent.settings, c.settings))); } process.exit(0); }
+const mediumSpread = () => { const c = {}; for (const id of MEDIUM_IDS) { const k = id.split('|')[0]; c[k] = (c[k] ?? 0) + 1; } return c; };
+if (!S.medium_ids && !argv.dry) { // a state from before the medium stage: the list is picked now, once
+    S.medium_ids = MEDIUM_IDS; S.medium_seed_set = MEDIUM_SEED_SET;
+    ledger({ event: 'medium-list', medium_ids: MEDIUM_IDS, medium_seed_set: MEDIUM_SEED_SET, spread: mediumSpread() });
+}
+log(`loop ${TEST ? '(TEST) ' : ''}started ${S.started}; incumbent ${S.incumbent.id}; screen ${SCREEN_IDS.length} trials (${SCREEN_SEED_SET}); medium ${MEDIUM_IDS.length} (${MEDIUM_SEED_SET}); full ${FULL_IDS.length} x ${FULL_REPEATS} (${FULL_SEED_SET}); workers ${WORKERS.map(w => `${w.name}:${w.arenas}`).join(' ')}; reference ${refLines.length} fights`);
+if (argv.dry) {
+    console.log(`medium ${MEDIUM_IDS.length} trials${S.medium_ids ? ' (from the state)' : ' (would be picked now)'}: ${JSON.stringify(mediumSpread())}`);
+    console.log(`medium reference means: min ${Math.min(...MEDIUM_IDS.map(id => refScores.get(id))).toFixed(3)} max ${Math.max(...MEDIUM_IDS.map(id => refScores.get(id))).toFixed(3)}; in the screen: ${MEDIUM_IDS.filter(id => SCREEN_IDS.includes(id)).length}`);
+    for (let i = 0; i < 5; i++) { const c = propose(S.incumbent.settings); console.log(c.how, JSON.stringify(diffOf(S.incumbent.settings, c.settings))); } process.exit(0); }
 
 // ---------------- code on the workers ----------------
 const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8' }).trim();
@@ -338,12 +377,15 @@ function startChunk(w, b, stage, c) {
     sh(w, `cat > ${wdir(w)}/tests/arena/batches/${b}.json`, { input: doc });
     const rel = `tests/arena/results/${b}`, f = `${rel}/chunk-${stage}-${c.n}.txt`;
     const ids = c.ids.map(x => `'${x}'`).join(' ');
-    const seedSet = stage === 'screen' ? SCREEN_SEED_SET : FULL_SEED_SET;
-    const planSize = stage === 'screen' ? SCREEN_IDS.length : FULL_IDS.length * FULL_REPEATS;
+    // bulk.js knows two stages: a medium chunk is a screen-stage run on the medium seed set; an exam chunk is --exam
+    // (its own seeds from suite.json, results to exam.jsonl, plan-exam.json); the chunk file names the trials
+    const seeds = stage === 'exam' ? ' --exam' : ` --seed-set ${{ screen: SCREEN_SEED_SET, medium: MEDIUM_SEED_SET, full: FULL_SEED_SET }[stage]}`;
+    const planSize = { screen: SCREEN_IDS.length, medium: MEDIUM_IDS.length, full: FULL_IDS.length * FULL_REPEATS, exam: EXAM_IDS.length * EXAM_REPEATS }[stage];
+    const kind = TEST ? ' --kind test' : stage === 'exam' ? ' --kind exam' : '';
     // the Mini's night: its swap baseline, taken before its first arena of the night
     if (w.guard?.swap_mb) { const k = `${w.name}|${nightKey()}`; S.nights[k] ??= {}; if (S.nights[k].swap_base === undefined) S.nights[k].swap_base = memOf(w).swap; }
-    const bulk = `${nodeOf(w)} "$PWD/tests/arena/bulk.js" --batch ${b} --stage ${stage} --only-file ${f} --workers ${w.arenas} --first-slot ${w.first_slot ?? 1} ` +
-        `--time-scale ${w.time_scale ?? time_scale} --seed-set ${seedSet}${stage === 'full' ? ` --repeats ${FULL_REPEATS}` : ''} --plan-size ${planSize}${TEST ? ' --kind test' : ''}`;
+    const bulk = `${nodeOf(w)} "$PWD/tests/arena/bulk.js" --batch ${b} --stage ${stage === 'full' ? 'full' : 'screen'} --only-file ${f} --workers ${w.arenas} --first-slot ${w.first_slot ?? 1} ` +
+        `--time-scale ${w.time_scale ?? time_scale}${seeds}${stage === 'full' ? ` --repeats ${FULL_REPEATS}` : ''} --plan-size ${planSize}${kind}`;
     sh(w, `cd ${wdir(w)} && ${envOf(w)} mkdir -p ${rel} && printf '%s\\n' ${ids} > ${f} && rm -f "$ARENA_HOME/guard-trip.json" && ` +
         `(tests/arena/server.sh status | grep -q '^running' || tests/arena/server.sh start >> ${rel}/loop-${w.name}.log 2>&1) && ` +
         `(nohup ${bulk} >> ${rel}/loop-${w.name}.log 2>&1 & echo $! > "$ARENA_HOME/loop-bulk.pid") && sleep 1 && ` +
@@ -353,6 +395,7 @@ function startChunk(w, b, stage, c) {
     c.state = 'running'; c.worker = w.name; c.started = now(); c.merged = false;
     B.workers = [...new Set([...(B.workers ?? []), w.name])];
     if (stage === 'screen' && B.status === 'screen-queued') B.status = 'screening';
+    if (stage === 'medium' && B.status === 'medium-queued') { B.status = 'medium-running'; B.medium_started ??= now(); }
     if (stage === 'full' && B.status === 'full-queued') { B.status = 'full-running'; B.full_started ??= now(); }
     running.set(w.name, { batch: b, stage, n: c.n, started: Date.now() });
     log(`${w.name}: ${b} ${stage} chunk ${c.n} (${c.ids.length} trials${stage === 'full' ? ` x ${FULL_REPEATS}` : ''}) on ${w.arenas} arenas`);
@@ -380,7 +423,7 @@ function merge(b) {
         for (const l of ls) if (!union.has(lineId(l))) union.set(lineId(l), { ...l, worker: l.worker ?? wn });
     }
     const all = [...union.values()];
-    S.counts ??= {}; S.counts[b] = all.filter(l => screenSeeds.has(l.seed) || fullSeeds.has(l.seed)).length;
+    S.counts ??= {}; S.counts[b] = all.filter(l => screenSeeds.has(l.seed) || mediumSeeds.has(l.seed) || fullSeeds.has(l.seed)).length;
     mkdirSync(path.dirname(localRes(b)), { recursive: true });
     writeFileSync(localRes(b), all.map(l => JSON.stringify(l)).join('\n') + (all.length ? '\n' : ''));
     if (PRIMARY && all.length) { // the dashboard reads the primary's copy: add what it lacks, one write a line
@@ -403,13 +446,18 @@ function primaryMeta(b, extra = {}) {
     }
     if (!meta.batch) return;
     const full = B.stages.full && B.stages.full.chunks.some(c => c.state !== 'queued' || c.round > 0);
-    const want = { ...meta, stage: meta.stage === 'full' || full ? 'full' : 'screen', loop: { parent: B.parent, status: B.status, diff: B.diff_text, screen: B.screen ?? null, full: B.full ?? null },
-        plan_size: full ? FULL_IDS.length * FULL_REPEATS : SCREEN_IDS.length, repeats: full ? FULL_REPEATS : 1, workers: (B.workers ?? []).map(wn => `${wn}:${CFG.workers.find(x => x.name === wn)?.arenas}`).join(','),
+    const medium = B.stages.medium && B.stages.medium.chunks.some(c => c.state !== 'queued' || c.round > 0);
+    // meta.stage stays screen | full (the dashboard's words); a medium shows in loop.stage / loop.medium and the plan size
+    const want = { ...meta, stage: meta.stage === 'full' || full ? 'full' : 'screen', loop: { parent: B.parent, status: B.status, diff: B.diff_text, stage: full ? 'full' : medium ? 'medium' : 'screen', screen: B.screen ?? null, medium: B.medium ?? null, full: B.full ?? null },
+        plan_size: full ? FULL_IDS.length * FULL_REPEATS : SCREEN_IDS.length + (medium ? MEDIUM_IDS.length : 0), repeats: full ? FULL_REPEATS : 1, workers: (B.workers ?? []).map(wn => `${wn}:${CFG.workers.find(x => x.name === wn)?.arenas}`).join(','),
         seed_set: full ? FULL_SEED_SET : SCREEN_SEED_SET, ...(TEST ? { kind: 'test' } : {}), ...extra };
     if (JSON.stringify(want) === JSON.stringify(meta)) return;
     sh(PRIMARY, `mkdir -p ${resDir(PRIMARY, b)} && cat > ${resDir(PRIMARY, b)}/meta.json`, { input: JSON.stringify(want, null, 1) });
 }
 const screenSeeds = new Set(SCREEN_IDS.map(id => seedOf(SCREEN_SEED_SET, id, 0)));
+const mediumSeeds = new Set(MEDIUM_IDS.map(id => seedOf(MEDIUM_SEED_SET, id, 0)));
+const examSeeds = new Set(EXAM_IDS.flatMap(id => [...Array(EXAM_REPEATS).keys()].map(r => seedOf(EXAM_SEED_SET, id, r))));
+const seedsOf = (stage) => ({ screen: screenSeeds, medium: mediumSeeds, full: fullSeeds, exam: examSeeds })[stage];
 const fullSeeds = new Set(FULL_IDS.flatMap(id => [...Array(FULL_REPEATS).keys()].map(r => seedOf(FULL_SEED_SET, id, r))));
 const T975 = (df) => df >= 120 ? 1.98 : df >= 60 ? 2.0 : df >= 30 ? 2.04 : df >= 20 ? 2.09 : df >= 10 ? 2.23 : df >= 5 ? 2.57 : df >= 2 ? 4.3 : 12.7; // as score.js
 // Seed for seed AND machine for machine: a candidate's fight counts only against the incumbent's same fight (trial,
@@ -418,14 +466,14 @@ const T975 = (df) => df >= 120 ? 1.98 : df >= 60 ? 2.0 : df >= 30 ? 2.04 : df >=
 // A batch's lines are its own plus its extras' (the same settings re-run on another worker: makeExtra).
 const srcOf = (b) => [b, ...(S.batches[b]?.extras ?? [])];
 const linesOf = (b) => srcOf(b).flatMap(x => readLines(localRes(x)));
-function paired(candBatch, incBatch, seeds) {
+function paired(candBatch, incBatch, seeds, lines = linesOf) {
     const inc = new Map();
-    for (const l of linesOf(incBatch)) {
+    for (const l of lines(incBatch)) {
         if (!seeds.has(l.seed)) continue; const s = trialScore(l, NS); if (s === null) continue;
         const k = `${lineKey(l)}|${workerOf(l)}`; if (!inc.has(k)) inc.set(k, []); inc.get(k).push(s);
     }
     const A = new Map(), Bm = new Map(); // trial_id -> [sum, n] over the matched fights
-    for (const l of linesOf(candBatch)) {
+    for (const l of lines(candBatch)) {
         if (!seeds.has(l.seed)) continue; const s = trialScore(l, NS); if (s === null) continue;
         const m = inc.get(`${lineKey(l)}|${workerOf(l)}`); if (!m) continue;
         const a = A.get(l.trial_id) ?? [0, 0], bb = Bm.get(l.trial_id) ?? [0, 0];
@@ -453,7 +501,7 @@ function makeExtra(owner, stage, wn, ids) {
     const xid = `${owner}-x${O.extras.length + 1}`;
     writeBatch(xid, O.settings, owner, `extra: ${owner}'s settings, its ${stage} fights on ${wn} (machine-matched comparisons)`, { how: 'extra', extra_of: owner, only: wn });
     S.batches[xid] = { id: xid, extra_of: owner, only: wn, xstage: stage, parent: owner, settings: O.settings, diff: [], diff_text: `extra: ${owner} ${stage} on ${wn}`,
-        how: 'extra', status: 'extra-running', created: now(), stages: { [stage]: { chunks: chunksOf(ids, argv[stage === 'full' ? 'full-chunk' : 'screen-chunk']) } } };
+        how: 'extra', status: 'extra-running', created: now(), stages: { [stage]: { chunks: chunksOf(ids, argv[`${stage}-chunk`]) } } };
     O.extras.push(xid);
     ledger({ event: 'extra', batch: xid, of: owner, stage, worker: wn, trials: ids.length });
     log(`${xid}: ${owner}'s ${stage} on ${wn} (${ids.length} trials)`);
@@ -475,19 +523,94 @@ function covered(owner, stage, workers) {
     }
     return ok;
 }
-const incOf = (stage) => stage === 'screen' ? S.incumbent.screen_batch : S.incumbent.full_batch;
-const incPending = (stage, workers) => (S.batches[incOf(stage)]?.extras ?? []).some(x => S.batches[x]?.status === 'extra-running' && (!workers || workers.includes(S.batches[x].only)));
+// the incumbent's medium is its screen batch's (loop-0000 for the reference; a new incumbent's own batch)
+const incOf = (stage) => stage === 'full' ? S.incumbent.full_batch : S.incumbent.screen_batch;
+const incPending = (stage, workers) => (S.batches[incOf(stage)]?.extras ?? []).some(x => S.batches[x]?.status === 'extra-running' && (S.batches[x].xstage ?? stage) === stage && (!workers || workers.includes(S.batches[x].only)));
 function scoreJs(b, vs) { // score.js's own view, for the ledger (it reads every line of the batch: screen + full)
     const r = spawnSync(process.execPath, [path.join(here, 'score.js'), '--batch', b, '--vs', vs, '--json'], { encoding: 'utf8', timeout: 120000 });
     try { const j = JSON.parse(r.stdout); return { score: j.score, vs_score: j.vs_score, paired: j.paired, mean_diff: j.mean_diff, ci95: j.ci95 }; } catch { return null; }
 }
 
+// ---------------- the held-out exam (lab manager only; LAB.md) ----------------
+// When a batch becomes the incumbent (and once for the incumbent the loop starts with), the new incumbent and the one
+// before it (when it lacks exam fights) run the exam: the whole suite x suite.json exam.repeats on the exam seed set,
+// on the fulls worker only (mbp-boss), as exam jobs: batch "<prefix>-exam-<owner>-<k>" with the owner's settings, its
+// own chunks (bulk.js --exam), handed out like extras (--exam-order first: right after the worker's own extras;
+// after-fulls: after its full chunks). Their lines go to results/<job>/exam.jsonl, never trials.jsonl: nothing that
+// judges a batch (paired() over trials.jsonl, evaluate) reads them. Both done -> {event: 'exam-done', batch, vs, n,
+// mean, ci, wmean} in events.jsonl + the ledger (machine-matched paired, as paired(); vs null: the batch's own scores,
+// absolute: true). lab.js shows it only in health (the lab manager's), never to the Tester.
+const EXAM_W = () => FULL_W[0] ?? PRIMARY?.name;
+const examJobs = (owner) => Object.values(S.batches).filter(x => x.exam_of === owner);
+const examLinesOf = (owner) => [owner, ...examJobs(owner).map(x => x.id)].flatMap(x => readLines(examRes(x)));
+const examMissing = (owner) => { const have = new Set(examLinesOf(owner).filter(l => examSeeds.has(l.seed)).map(lineKey)); return [...new Set(expectedKeys('exam').filter(k => !have.has(k)).map(k => k.split('|').slice(0, 5).join('|')))]; };
+function queueExam(owner) {
+    const jobs = examJobs(owner);
+    if (jobs.some(x => x.status === 'exam-running')) return;
+    const miss = examMissing(owner);
+    if (miss.length <= EXAM_IDS.length * 0.2) return; // it has its exam (80% or more)
+    if (jobs.length >= 2) { log(`${owner}: exam still ${miss.length} trials short after 2 jobs: reported with what it has`); return; }
+    const settings = owner === S.incumbent.id ? S.incumbent.settings : S.batches[owner]?.settings ?? (owner === REF ? refDoc.settings : null);
+    const wn = EXAM_W();
+    if (!settings || !wn) { log(`${owner}: no exam (${!settings ? 'no settings' : 'no fulls worker'})`); return; }
+    const xid = `${PREFIX}-exam-${owner}-${jobs.length + 1}`;
+    writeBatch(xid, settings, owner, `exam: ${owner}'s settings on the held-out exam seeds (${EXAM_SEED_SET}) on ${wn}; never used to keep or revert`, { how: 'exam', exam_of: owner, only: wn });
+    S.batches[xid] = { id: xid, exam_of: owner, extra_of: owner, only: wn, xstage: 'exam', parent: owner, settings, diff: [], diff_text: `exam: ${owner} on ${wn}`,
+        how: 'exam', status: 'exam-running', created: now(), stages: { exam: { chunks: chunksOf(miss, argv['exam-chunk']) } } };
+    ledger({ event: 'exam-queued', batch: xid, of: owner, worker: wn, trials: miss.length });
+    log(`${xid}: ${owner}'s exam on ${wn} (${miss.length} trials x ${EXAM_REPEATS})`);
+}
+function examPair(batch, vs) {
+    S.exam ??= { pairs: [] };
+    S.exam.pairs.push({ batch, vs: vs ?? null, queued: now() });
+    ledger({ event: 'exam-pair', batch, vs: vs ?? null });
+    queueExam(batch); if (vs) queueExam(vs);
+}
+function examsDone() {
+    for (const p of S.exam?.pairs ?? []) {
+        if (p.done) continue;
+        const owners = [p.batch, p.vs].filter(Boolean);
+        if (owners.some(o => examJobs(o).some(x => x.status === 'exam-running'))) continue;
+        let r;
+        if (p.vs) { const x = paired(p.batch, p.vs, examSeeds, examLinesOf); r = { n: x.n, mean: x.mean, ci: x.ci, wmean: x.wmean, score: x.cand, vs_score: x.inc }; }
+        else { // no earlier incumbent: the batch's own exam scores (per trial mean; weighted as everywhere)
+            const per = new Map(); for (const l of examLinesOf(p.batch)) { if (!examSeeds.has(l.seed)) continue; const s = trialScore(l, NS); if (s === null) continue; const a = per.get(l.trial_id) ?? [0, 0]; a[0] += s; a[1]++; per.set(l.trial_id, a); }
+            const ids = [...per.keys()], v = ids.map(id => per.get(id)[0] / per.get(id)[1]), n = v.length;
+            const mean = n ? v.reduce((a, b) => a + b, 0) / n : 0, sd = n > 1 ? Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1)) : 0, half = n ? T975(n - 1) * sd / Math.sqrt(n) : 0;
+            let sw = 0, sws = 0; ids.forEach((id, i) => { const w = weight(id); sw += w; sws += w * v[i]; });
+            r = { n, mean: +mean.toFixed(4), ci: [+(mean - half).toFixed(4), +(mean + half).toFixed(4)], wmean: sw ? +(sws / sw).toFixed(4) : 0, absolute: true };
+        }
+        p.done = now(); p.result = r;
+        ledger({ event: 'exam-done', batch: p.batch, vs: p.vs, ...r }); event({ event: 'exam-done', batch: p.batch, vs: p.vs, ...r });
+        log(`exam ${p.batch}${p.vs ? ` vs ${p.vs}` : ''}: mean ${r.mean} CI [${r.ci.join(', ')}], weighted ${r.wmean} (n ${r.n})${r.absolute ? ' (its own scores)' : ''}`);
+    }
+}
+// an exam job's lines: pulled from its worker's exam.jsonl, stamped with the worker, kept in results/<job>/exam.jsonl
+function mergeExam(b) {
+    const B = S.batches[b], w = CFG.workers.find(x => x.name === B.only);
+    const union = new Map(readLines(examRes(b)).map(l => [lineId(l), l]));
+    const local = path.join(STATE_DIR, 'pull', B.only, `${b}.exam.jsonl`);
+    if (w && rsyncFrom(w, `${resDir(w, b)}/exam.jsonl`, local)) for (const l of readLines(local)) if (!union.has(lineId(l))) union.set(lineId(l), { ...l, worker: l.worker ?? B.only });
+    const all = [...union.values()];
+    mkdirSync(path.dirname(examRes(b)), { recursive: true });
+    writeFileSync(examRes(b), all.map(l => JSON.stringify(l)).join('\n') + (all.length ? '\n' : ''));
+    S.counts ??= {}; S.counts[b] = all.filter(l => examSeeds.has(l.seed)).length; // progress (the stall check)
+}
+
 // stage bookkeeping: every chunk done -> missing fights go round again (twice at most) -> evaluate
-function expectedKeys(stage) { return stage === 'screen' ? SCREEN_IDS.map(id => `${id}|${seedOf(SCREEN_SEED_SET, id, 0)}|0`) : FULL_IDS.flatMap(id => [...Array(FULL_REPEATS).keys()].map(r => `${id}|${seedOf(FULL_SEED_SET, id, r)}|${r}`)); }
+function expectedKeys(stage) {
+    if (stage === 'screen') return SCREEN_IDS.map(id => `${id}|${seedOf(SCREEN_SEED_SET, id, 0)}|0`);
+    if (stage === 'medium') return MEDIUM_IDS.map(id => `${id}|${seedOf(MEDIUM_SEED_SET, id, 0)}|0`);
+    if (stage === 'exam') return EXAM_IDS.flatMap(id => [...Array(EXAM_REPEATS).keys()].map(r => `${id}|${seedOf(EXAM_SEED_SET, id, r)}|${r}`));
+    return FULL_IDS.flatMap(id => [...Array(FULL_REPEATS).keys()].map(r => `${id}|${seedOf(FULL_SEED_SET, id, r)}|${r}`));
+}
+// the exam's lines live in exam.jsonl, never in trials.jsonl (nothing that judges a batch reads them)
+const examRes = (b) => path.join(here, 'results', b, 'exam.jsonl');
+const fileOf = (b, stage) => stage === 'exam' ? examRes(b) : localRes(b);
 function stageComplete(b, stage) {
     const B = S.batches[b], st = B.stages[stage];
     if (st.chunks.some(c => c.state !== 'done')) return false;
-    const have = new Set(readLines(localRes(b)).map(lineKey));
+    const have = new Set(readLines(fileOf(b, stage)).map(lineKey));
     const missing = expectedKeys(stage).filter(k => !have.has(k));
     if (missing.length) {
         const missIds = new Set(missing.map(k => k.split('|').slice(0, 5).join('|')));
@@ -500,7 +623,7 @@ function stageComplete(b, stage) {
 }
 function evaluate(b, stage) {
     const B = S.batches[b], inc = S.incumbent;
-    const have = readLines(localRes(b)).filter(l => (stage === 'screen' ? screenSeeds : fullSeeds).has(l.seed)).length;
+    const have = readLines(localRes(b)).filter(l => seedsOf(stage).has(l.seed)).length;
     const expected = expectedKeys(stage).length;
     if (have < expected * 0.5) { B.status = 'error'; S.bad_stages = (S.bad_stages ?? 0) + 1; ledger({ event: `${stage}-failed`, batch: b, fights: have, expected }); log(`${b} ${stage}: only ${have}/${expected} fights: error`); return; }
     S.bad_stages = 0;
@@ -509,10 +632,20 @@ function evaluate(b, stage) {
         const r = paired(b, inc.screen_batch, screenSeeds);
         B.screen = { ...r, vs: inc.screen_batch, fights: have };
         const pass = r.n >= SCREEN_IDS.length * 0.8 && r.wmean > argv['screen-margin'];
+        B.screen.pass = pass;
         S.opt.sigma = Math.min(0.3, Math.max(0.03, S.opt.sigma * (pass ? 1.15 : 0.97)));
         B.status = pass ? 'waiting' : 'rejected';
         ledger({ event: 'screen', batch: b, parent: B.parent, vs: inc.screen_batch, diff: B.diff, ...r, pass });
-        log(`${b} screen vs ${inc.screen_batch}: weighted ${r.wmean >= 0 ? '+' : ''}${r.wmean} (${r.cand} vs ${r.inc}, n ${r.n}) -> ${pass ? 'PASS: waits for a full' : 'rejected'}`);
+        log(`${b} screen vs ${inc.screen_batch}: weighted ${r.wmean >= 0 ? '+' : ''}${r.wmean} (${r.cand} vs ${r.inc}, n ${r.n}) -> ${pass ? 'PASS: waits for a medium' : 'rejected'}`);
+    } else if (stage === 'medium') {
+        const vs = incOf('medium'), r = paired(b, vs, mediumSeeds);
+        const m = argv['medium-margin'];
+        const pass = r.n >= MEDIUM_IDS.length * 0.8 && r.mean > m && r.wmean > m && r.ci[0] > argv['medium-ci-floor'];
+        B.medium = { ...r, vs, fights: have, pass };
+        B.status = pass ? 'waiting-full' : 'medium-rejected';
+        ledger({ event: 'medium', batch: b, parent: B.parent, vs, diff: B.diff, ...r, pass });
+        event({ event: 'medium-done', batch: b, vs, n: r.n, mean: r.mean, ci: r.ci, wmean: r.wmean, pass, by: B.how, slate: B.slate ?? null });
+        log(`${b} medium vs ${vs}: mean ${r.mean} CI [${r.ci.join(', ')}], weighted ${r.wmean} (n ${r.n}) -> ${pass ? 'PASS: waits for a full' : 'rejected'}`);
     } else {
         const r = paired(b, inc.full_batch, fullSeeds);
         const better = r.n >= FULL_IDS.length * 0.8 && r.ci[0] > 0 && r.wmean > 0;
@@ -522,9 +655,10 @@ function evaluate(b, stage) {
         log(`${b} full vs ${inc.full_batch}: mean ${r.mean} CI [${r.ci.join(', ')}], weighted ${r.wmean} (n ${r.n}) -> ${better ? 'NEW INCUMBENT' : 'not better'}`);
         if (better) {
             ledger({ event: 'incumbent', batch: b, was: inc.id }); event({ event: 'incumbent', batch: b, was: inc.id });
-            S.incumbent = { id: b, screen_batch: b, full_batch: b, settings: B.settings, since: now() };
+            S.incumbent = { id: b, screen_batch: b, full_batch: b, settings: B.settings, since: now(), was: inc.id };
             B.status = 'incumbent';
             for (const x of Object.values(S.batches)) if (x.status === 'incumbent' && x.id !== b) x.status = 'was-incumbent';
+            examPair(b, inc.id); // the lab manager's held-out check of the new best and the one before it
         } else B.status = 'not-better';
     }
     if (PRIMARY) try { primaryMeta(b); } catch (e) { log(`meta ${b}: ${e.message}`); }
@@ -532,17 +666,28 @@ function evaluate(b, stage) {
 
 // ---------------- scheduling ----------------
 const inFlight = (st) => Object.values(S.batches).filter(b => st.includes(b.status));
+const toMedium = (B) => { B.status = 'medium-queued'; B.stages.medium = { chunks: chunksOf(MEDIUM_IDS, argv['medium-chunk']) }; };
+const toFull = (B) => { B.status = 'full-queued'; B.stages.full = { chunks: chunksOf(FULL_IDS, argv['full-chunk']) }; };
 function topUp(openScreeners) {
-    // promote the best screen-passers to the full stage, at most --max-fulls queued or running at once
+    // promote the best medium-passers to the full stage, at most --max-fulls queued or running at once
     const fulls = inFlight(['full-queued', 'full-running']).length;
+    const rank = (B) => B.medium?.wmean ?? B.screen?.wmean ?? -9;
+    const waitingFull = inFlight(['waiting-full']).sort((a, b) => rank(b) - rank(a));
+    for (const B of waitingFull.slice(0, Math.max(0, argv['max-fulls'] - fulls))) {
+        toFull(B);
+        ledger({ event: 'full-queued', batch: B.id, screen_wmean: B.screen?.wmean, medium_wmean: B.medium?.wmean ?? null }); log(`${B.id}: to the full stage (medium ${B.medium ? `+${B.medium.wmean}` : '-'})`);
+    }
+    // promote the best screen-passers to the medium stage, at most --max-mediums queued or running at once
+    const mediums = inFlight(['medium-queued', 'medium-running']).length;
     const waiting = inFlight(['waiting']).sort((a, b) => b.screen.wmean - a.screen.wmean);
-    for (const B of waiting.slice(0, Math.max(0, argv['max-fulls'] - fulls))) {
-        B.status = 'full-queued'; B.stages.full = { chunks: chunksOf(FULL_IDS, argv['full-chunk']) };
-        ledger({ event: 'full-queued', batch: B.id, screen_wmean: B.screen.wmean }); log(`${B.id}: to the full stage (screen +${B.screen.wmean})`);
+    if (!MEDIUM_IDS.length) for (const B of waiting) { B.status = 'waiting-full'; log(`${B.id}: no medium list: waits for a full`); }
+    else for (const B of waiting.slice(0, Math.max(0, argv['max-mediums'] - mediums))) {
+        toMedium(B);
+        ledger({ event: 'medium-queued', batch: B.id, screen_wmean: B.screen.wmean }); log(`${B.id}: to the medium stage (screen +${B.screen.wmean})`);
     }
     // new candidates around the incumbent, enough to keep every free screen worker busy (not while passers pile up)
     if (TEST && S.next > (argv.candidates ?? 1)) return;
-    if (inFlight(['waiting']).length >= argv['max-waiting']) return;
+    if (inFlight(['waiting', 'waiting-full']).length >= argv['max-waiting']) return;
     const want = Math.max(1, openScreeners);
     while (inFlight(['screen-queued', 'screening']).filter(b => !b.baseline).length < want && !(TEST && S.next > (argv.candidates ?? 1))) {
         const { settings, how } = propose(S.incumbent.settings);
@@ -550,23 +695,30 @@ function topUp(openScreeners) {
     }
 }
 function nextChunk(w) {
-    const screens = [], fulls = [], extras = [];
+    const screens = [], mediums = [], fulls = [], extras = [], exams = [];
     for (const B of Object.values(S.batches)) {
+        if (B.exam_of) { if (B.status === 'exam-running' && B.only === w.name) for (const c of B.stages.exam.chunks) if (c.state === 'queued') exams.push([B.id, 'exam', c]); continue; }
         if (B.extra_of) { if (B.status === 'extra-running' && B.only === w.name) for (const [stage, st] of Object.entries(B.stages)) for (const c of st.chunks) if (c.state === 'queued') extras.push([B.id, stage, c]); continue; }
         if (['screen-queued', 'screening'].includes(B.status)) for (const c of B.stages.screen.chunks) if (c.state === 'queued') screens.push([B.id, 'screen', c]);
+        if (['medium-queued', 'medium-running'].includes(B.status)) for (const c of B.stages.medium.chunks) if (c.state === 'queued') mediums.push([B.id, 'medium', c]);
         if (['full-queued', 'full-running'].includes(B.status)) for (const c of B.stages.full.chunks) if (c.state === 'queued') fulls.push([B.id, 'full', c]);
     }
     screens.sort((a, b) => (S.batches[b[0]].baseline ? 1 : 0) - (S.batches[a[0]].baseline ? 1 : 0)); // the baseline first
-    const fullFirst = w.prefer === 'full' && !screens.some(s => S.batches[s[0]].baseline);
     if (extras.length) return extras[0]; // a worker's own extras first: comparisons wait on them
+    if (exams.length && argv['exam-order'] !== 'after-fulls') return exams[0]; // (extras-like; only on its own worker)
     if (!fullOK(w)) fulls.length = 0;
-    return (fullFirst ? fulls[0] ?? screens[0] : screens[0] ?? fulls[0]) ?? null;
+    if (screens.length && S.batches[screens[0][0]].baseline) return screens[0];
+    // the fulls worker: fulls, then mediums, then screens; the others: mediums (worth more than a new screen), screens
+    const order = w.prefer === 'full' ? [fulls, exams, mediums, screens] : [mediums, screens, fulls, exams];
+    for (const q of order) if (q.length) return q[0];
+    return null;
 }
 
 
 // ---------------- lab (LAB.md): the Tester's slates, slate/full events, new code between chunks ----------------
 // A slate: results/loop/slates/pending/<id>.json, written by lab.js start-test (validated there and again here):
-// {note, setups: [{changes: {"a.b.c": value}, base: "incumbent" | batch id, why}], fulls: [batch ids], cancel: [ids]}
+// {note, setups: [{changes: {"a.b.c": value}, base: "incumbent" | batch id, why}], mediums: [batch ids], fulls: [batch ids], cancel: [ids]}
+// mediums: screened setups to the medium stage (any screen result); fulls: to the full run, skipping the medium
 function takeSlates() {
     const dir = path.join(SLATES, 'pending'); if (!existsSync(dir)) return;
     for (const f of readdirSync(dir).filter(x => x.endsWith('.json')).sort()) {
@@ -590,30 +742,39 @@ function takeSlates() {
                 made.push(bid);
             } catch (e) { problems.push(`setup ${i + 1}: ${e.message}`); }
         }
+        const mediums = [];
+        for (const b of sl.mediums ?? []) {
+            const B = S.batches[b];
+            if (!B || B.extra_of || !B.screen || B.medium || B.full || !['waiting', 'rejected', 'cancelled'].includes(B.status)) { problems.push(`medium ${b}: not a screened candidate without a medium or full`); continue; }
+            if (!MEDIUM_IDS.length) { problems.push(`medium ${b}: no medium list`); continue; }
+            toMedium(B); B.medium_by = 'tester'; mediums.push(b);
+            ledger({ event: 'medium-queued', batch: b, by: 'tester', slate: id }); log(`${b}: to the medium stage (tester, ${id})`);
+        }
         for (const b of sl.fulls ?? []) {
             const B = S.batches[b];
             if (!B || B.extra_of || !B.screen || ['full-queued', 'full-running', 'incumbent'].includes(B.status)) { problems.push(`full ${b}: not a screened candidate`); continue; }
-            B.status = 'full-queued'; B.stages.full = { chunks: chunksOf(FULL_IDS, argv['full-chunk']) }; B.full_by = 'tester';
+            // (a medium under way stops: its chunks are not handed out any more; what ran is kept)
+            toFull(B); B.full_by = 'tester';
             ledger({ event: 'full-queued', batch: b, by: 'tester', slate: id }); log(`${b}: to the full stage (tester, ${id})`);
         }
         for (const b of sl.cancel ?? []) {
             const B = S.batches[b];
-            // a queued screen, a screen-passer waiting for its full, or a full run (its running chunk ends; what ran is kept,
-            // with the paired result so far in the ledger); its extras stop too
-            if (B && !B.extra_of && ['screen-queued', 'waiting', 'full-queued', 'full-running'].includes(B.status)) {
-                const was = B.status, partial = was === 'full-running' ? paired(b, S.incumbent.full_batch, fullSeeds) : null;
+            // a queued screen, a screen-passer waiting for its medium or full, a medium, or a full run (its running chunk
+            // ends; what ran is kept, with the paired result so far in the ledger); its extras stop too
+            if (B && !B.extra_of && ['screen-queued', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running'].includes(B.status)) {
+                const was = B.status, partial = was === 'full-running' ? paired(b, S.incumbent.full_batch, fullSeeds) : was === 'medium-running' ? paired(b, incOf('medium'), mediumSeeds) : null;
                 B.status = 'cancelled'; B.cancelled = { at: now(), was, slate: id, ...(partial ? { partial: { n: partial.n, mean: partial.mean, ci: partial.ci, wmean: partial.wmean } } : {}) };
                 for (const x of B.extras ?? []) if (S.batches[x]?.status === 'extra-running') S.batches[x].status = 'extra-cancelled';
                 ledger({ event: 'cancelled', batch: b, slate: id, was, ...(partial ? { partial: B.cancelled.partial } : {}) });
-            } else problems.push(`cancel ${b}: not queued, waiting or in a full run`);
+            } else problems.push(`cancel ${b}: not queued, waiting, in a medium or in a full run`);
         }
-        S.slates[id] = { at: now(), note: sl.note ?? '', batches: made, fulls: sl.fulls ?? [], problems, done: !made.length };
+        S.slates[id] = { at: now(), note: sl.note ?? '', batches: made, mediums, fulls: sl.fulls ?? [], problems, done: !made.length };
         mkdirSync(path.join(SLATES, 'accepted'), { recursive: true });
         renameSync(file, path.join(SLATES, 'accepted', f));
-        ledger({ event: 'slate', slate: id, batches: made, fulls: sl.fulls ?? [], problems });
-        event({ event: 'slate-accepted', slate: id, batches: made, fulls: sl.fulls ?? [], problems });
+        ledger({ event: 'slate', slate: id, batches: made, mediums, fulls: sl.fulls ?? [], problems });
+        event({ event: 'slate-accepted', slate: id, batches: made, mediums, fulls: sl.fulls ?? [], problems });
         log(`slate ${id}: ${made.length} setups queued${problems.length ? `, ${problems.length} problems` : ''}`);
-        // a slate with no setups (only cancels or fulls) wakes no one: nothing new was learned
+        // a slate with no setups (only cancels, mediums or fulls) wakes no one: nothing new was learned
     }
 }
 function slatesDone() {
@@ -623,7 +784,7 @@ function slatesDone() {
         if (Bs.some(B => ['screen-queued', 'screening'].includes(B.status))) continue;
         sl.done = now();
         const results = Bs.map(B => ({ batch: B.id, status: B.status, why: B.why, diff: B.diff_text, screen: B.screen ? { wmean: B.screen.wmean, n: B.screen.n, ci: B.screen.ci } : null }));
-        event({ event: 'slate-done', slate: id, passed: results.filter(r => r.status === 'waiting' || r.status === 'full-queued').length, results });
+        event({ event: 'slate-done', slate: id, passed: Bs.filter(B => B.screen?.pass ?? !['rejected', 'error', 'cancelled'].includes(B.status)).length, results });
         log(`slate ${id} done: ${results.filter(r => r.status !== 'rejected').length}/${results.length} passed`);
     }
 }
@@ -721,6 +882,12 @@ if ((Date.now() - Date.parse(S.started)) / 3600000 > argv['max-hours']) { log(`p
 delete S.stopped;
 // a clean slate: whatever ran before (a crash, a reboot) goes back to the queue
 for (const B of Object.values(S.batches)) for (const st of Object.values(B.stages)) for (const c of st.chunks) if (c.state === 'running') c.state = 'queued';
+// (lab) the exam, once, for the incumbent this state has when it first runs this code (vs the incumbent before it,
+// from the ledger; the reference has none before it)
+if (!(S.exam?.pairs ?? []).some(p => p.batch === S.incumbent.id)) {
+    const was = S.incumbent.was ?? (S.incumbent.id === REF ? null : readLines(LEDGER).filter(e => e.event === 'incumbent' && e.batch === S.incumbent.id).at(-1)?.was ?? null);
+    examPair(S.incumbent.id, was);
+}
 const live = [];
 for (const w of WORKERS) {
     if (!reach(w)) { log(`${w.name}: unreachable now (tried again each poll)`); live.push(w); w.pending_push = true; continue; }
@@ -764,24 +931,29 @@ while (!stopping) {
         for (const B of Object.values(S.batches)) for (const [stage, st] of Object.entries(B.stages)) if (st.chunks.some(c => c.state === 'done' && !c.merged)) { active.add(B.id); }
         let total = 0;
         for (const b of active) {
-            merge(b);
+            if (S.batches[b].exam_of) mergeExam(b); else merge(b);
             for (const st of Object.values(S.batches[b].stages)) for (const c of st.chunks) if (c.state === 'done') c.merged = true;
         }
         // the incumbent's screen on every worker, its full on the fulls workers (extras for what is missing)
         { const I = S.batches[S.incumbent.screen_batch]; if (I && !['screen-queued', 'screening'].includes(I.status)) covered(I.id, 'screen', live.map(w => w.name)); }
         if (FULL_W.length) covered(S.incumbent.full_batch, 'full', FULL_W);
+        // its medium on every worker too, while a medium is wanted (waiting, queued or running)
+        { const I = S.batches[S.incumbent.screen_batch]; if (I && MEDIUM_IDS.length && !['screen-queued', 'screening'].includes(I.status) && inFlight(['waiting', 'medium-queued', 'medium-running']).length) covered(I.id, 'medium', live.map(w => w.name)); }
         for (const B of Object.values(S.batches)) {
             const incScreen = S.batches[S.incumbent.screen_batch];
             const baselineReady = !incScreen || incScreen.id === B.id || !['screen-queued', 'screening'].includes(incScreen.status);
+            if (B.exam_of) { if (B.status === 'exam-running' && B.stages.exam.chunks.every(c => c.state === 'done' && c.merged) && stageComplete(B.id, 'exam')) { B.status = 'exam-done'; ledger({ event: 'exam-job-done', batch: B.id, of: B.exam_of, fights: S.counts?.[B.id] ?? 0 }); log(`${B.id}: done`); } continue; }
             if (B.extra_of) { if (B.status === 'extra-running' && Object.values(B.stages).every(st => st.chunks.every(c => c.state === 'done' && c.merged))) { B.status = 'extra-done'; ledger({ event: 'extra-done', batch: B.id }); log(`${B.id}: done`); } continue; }
             if (B.status === 'screening' && baselineReady && !incPending('screen', B.workers) && stageComplete(B.id, 'screen')) evaluate(B.id, 'screen');
+            if (B.status === 'medium-running' && baselineReady && !incPending('medium', B.workers) && stageComplete(B.id, 'medium')) evaluate(B.id, 'medium');
             if (B.status === 'full-running' && !incPending('full') && stageComplete(B.id, 'full')) evaluate(B.id, 'full');
         }
+        examsDone();
         // progress: fights merged over all batches the loop has run
         total = Object.values(S.counts ?? {}).reduce((a, b) => a + b, 0);
         if (lastTotal === null || total > lastTotal) { if (lastTotal !== null) S.last_progress = Date.now(); lastTotal = total; }
         hist.push([Date.now(), total]); while (hist.length && hist[0][0] < Date.now() - 3600000) hist.shift();
-        const wantWork = Object.values(S.batches).some(B => ['screen-queued', 'screening', 'full-queued', 'full-running', 'waiting', 'extra-running'].includes(B.status));
+        const wantWork = Object.values(S.batches).some(B => ['screen-queued', 'screening', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running', 'extra-running', 'exam-running'].includes(B.status));
         if (!running.size && !wantWork) S.last_progress = Date.now();
         if (Date.now() - S.last_progress > argv['stall-minutes'] * 60000) finish(`no new fight in ${argv['stall-minutes']} min`);
         if ((S.bad_stages ?? 0) >= 3) finish('3 stages in a row failed');
@@ -808,7 +980,7 @@ while (!stopping) {
         const rate = hist.length > 1 && hist.at(-1)[0] - hist[0][0] > 300000 ? Math.round((hist.at(-1)[1] - hist[0][1]) / ((hist.at(-1)[0] - hist[0][0]) / 3600000)) : null;
         S.rate_last_hour = rate; S.errors = 0; S.rng = rngState; save();
         const q = (st) => Object.values(S.batches).reduce((n, B) => n + (B.stages[st]?.chunks.filter(c => c.state === 'queued').length ?? 0), 0);
-        log(`${total} loop fights${rate !== null ? `, ${rate}/h last hour` : ''}; running ${[...running].map(([k, v]) => `${k}:${v.batch}/${v.stage}#${v.n}`).join(' ') || '-'}; queued chunks screen ${q('screen')} full ${q('full')}; ` +
+        log(`${total} loop fights${rate !== null ? `, ${rate}/h last hour` : ''}; running ${[...running].map(([k, v]) => `${k}:${v.batch}/${v.stage}#${v.n}`).join(' ') || '-'}; queued chunks screen ${q('screen')} medium ${q('medium')} full ${q('full')}${q('exam') ? ` exam ${q('exam')}` : ''}; ` +
             `closed ${Object.entries(gates).filter(([, g]) => !g.open).map(([k, g]) => `${k} (${g.why})`).join(', ') || '-'}; incumbent ${S.incumbent.id}`);
         if (TEST && !wantWork && !running.size) finish('test done');
     } catch (e) {

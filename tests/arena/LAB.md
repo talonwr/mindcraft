@@ -24,7 +24,13 @@ Red stays above them: hires, fixes the infrastructure the lab manager reports, a
   result stays valid.
 - **Setup** (batch): one full set of option values. **Slate**: the setups the Tester queues in one go (up to 25 quick
   tests, plus which screened setups go to a full run).
-- **Quick test** (screen): 50 hard trials, 1 fight each. **Full run**: all 3,036 trials x 3, on mbp-boss only.
+- **Quick test** (screen): 50 hard trials, 1 fight each. **Medium**: ~300 trials the reference neither always wins nor
+  always loses (its mean 0.1-0.9, spread over the scenarios, not the screen's), 1 fight each, on its own seed set
+  (`climb-medium-1`), on any worker, machine-matched against the best's medium. **Full run**: all 3,036 trials x 3, on
+  mbp-boss only.
+- The path: screen pass -> `waiting` -> medium (the best passers first, at most 4 at once) -> pass (paired mean > 0,
+  weighted > 0, 95% CI lower bound > -0.04) -> `waiting-full` -> full (the best medium first, at most 2 at once).
+  A slate's `mediums: [ids]` sends screened setups to a medium; `fulls: [ids]` sends them straight to a full run.
 - A setup becomes the new best only by the existing rule, in code: full run vs the best, machine-matched, 95% CI above 0.
 
 ## The cycle (wakes come from the loop's events, not a clock)
@@ -67,11 +73,14 @@ through MCP tools (services/agent `pieces/channels/lab-mcp.ts`), each agent only
 | `lab_history`: recent setups, what changed, quick-test and full-run results | yes | yes | yes |
 | `start_test`: queue a slate | yes | | |
 | `lab_smoke`, `lab_submit`, `lab_decline` | | yes | |
-| `lab_health`, `lab_pause`, `lab_resume` | | | yes |
+| `lab_health` (with the exam results), `lab_pause`, `lab_resume` | | | yes |
 
 ## Guardrails
 
-- The exam seed set is never run or read by the loop or the Tester; the lab manager runs each new best on it.
+- The exam (held-out seeds, the whole suite x 1, mbp-boss only) runs for each new best and the best before it, queued
+  by the loop itself; its lines stay in `exam.jsonl` and never feed a keep / revert decision. Only `lab_health` shows it
+  (`exam: [{batch, vs, mean, ci, wmean, at}]`; a problem when the new best's CI upper bound is below 0), and an
+  `exam-done` event wakes the lab manager. The Tester never sees it (status, history, results, options, `events --no-exam`).
 - Locked files (harness, scenarios, suite, scorer, runner) change only by Red, re-locked on purpose.
 - Nothing reaches the live RED (branch `harness`) without Talon.
 - No Minecraft servers or bots on the Mini, ever. Smoke tests run on mbp-boss.

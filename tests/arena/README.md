@@ -189,10 +189,17 @@ weights only with method score, a tactic's numbers only with it on, the shield n
 Each is `batches/loop-NNNN.json` (git-ignored) with `_meta.parent`. Screen: the 50 hardest trials by the reference,
 1 repeat, on ONE seed set for everyone (`climb-screen-1`; `loop-0000` = the reference's settings on those seeds is
 the first incumbent's screen). Pass = difficulty-weighted paired mean difference vs the incumbent's screen > 0.01;
-at most 2 fulls queued/running, 3 passers waiting (the best goes first). Full: the whole suite x 3 on seed set
+passers go to the medium (2026-12-22): ~300 trials (`S.medium_ids`, picked once: not in the screen, reference mean 0.1-0.9,
+round-robin over the scenarios, hardest first), 1 repeat on seed set `climb-medium-1`, any worker, machine-matched vs
+the incumbent's medium (its screen batch; extras fill every worker); at most `--max-mediums` 4 queued/running; pass =
+paired mean > 0, weighted > 0 and 95% CI lower bound > `--medium-ci-floor` -0.04 -> `waiting-full`, else
+`medium-rejected`. At most 2 fulls queued/running (the best medium first), 3 passers waiting. Full: the whole suite x 3 on seed set
 `reference` (paired seed for seed with the reference and every other full); new incumbent when the paired 95% CI
 (score.js's t interval, over full-stage lines only: screen lines in the same batch folder are left out) is above 0
-and the weighted difference is positive. The exam seed set is never run or read.
+and the weighted difference is positive. The exam (suite.json `exam`): each new incumbent and the one before it (once at
+start for the incumbent then) run the whole suite x 1 on the exam seeds as exam jobs (`loop-exam-<batch>-<k>`, bulk.js
+`--exam`, fulls worker only, handed out right after its extras; `--exam-order after-fulls` puts them after its full
+chunks) into `results/<job>/exam.jsonl`; both done -> `exam-done` event. Never read by any keep / revert decision.
 Workers (`workers.json`): mbp-boss (always, 6 arenas, prefers full chunks), mini (local, `~/red/arena-worker`,
 22:30-06:30 only, 2 arenas, server 46590 / RCON 46600, slots 41-42; start only with memory free >= 40%), mbp14
 (`~/red-arena`, portable Node 22 + Temurin 21, no Homebrew; 22:30-06:30, on AC, no input for 10 min, 3 arenas).

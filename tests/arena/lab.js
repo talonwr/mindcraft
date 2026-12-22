@@ -4,14 +4,16 @@
 // Reads the loop's state (results/loop/state.json, ledger.jsonl, events.jsonl, results/<batch>/trials.jsonl); its own
 // state is results/loop/lab.json. Run from the lab checkout (the loop's): node tests/arena/lab.js <command> [--flags]
 //
-//   status | options | history [--last 30] | results --batch A [--vs B] [--by scenario|env|tier|companion|blocks]
+//   status | options | history [--last 30] | results --batch A [--vs B] [--by scenario|env|tier|companion|blocks] [--stage screen|medium|full]
 //   start-test --slate <file|->                         (Tester) queue a slate: results/loop/slates/pending/slate-NNNN.json
 //   smoke --worktree <dir> [--settings f] [--fights 10] [--trials id,id]   ~10 real fights on mbp-boss (~/builds/mc-arena-smoke)
 //   submit --worktree <dir> --agent tactician|designer --summary "..."   (checks only; --base <ref> checks against another base than origin/combat-climb)
 //   merge --worktree <dir> --agent <name> [--dry]       rebase onto origin/combat-climb, check again, push to combat-climb
 //   reject --agent <name> --reason "..." | decline --agent <name> --reason "..."
-//   health | pause --reason "..." | resume | wake-plan | mark-woken --agent <name> | events [--since <byte offset>]
+//   health | pause --reason "..." | resume | wake-plan | mark-woken --agent <name> | events [--since <byte offset>] [--no-exam]
 // LAB_RESULTS=<dir> reads / writes another results directory (tests).
+// The held-out exam (loop.js exam jobs, exam.jsonl, exam-* events) shows only in health (the lab manager's): status,
+// history, results and options never include it (examJob(), hideExam()).
 
 import { spawnSync, execFileSync } from 'child_process';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, renameSync, readdirSync, statSync, unlinkSync, openSync, readSync, closeSync } from 'fs';
@@ -28,7 +30,8 @@ const LOOP = path.join(RES, 'loop');
 const STATE_FILE = path.join(LOOP, 'state.json'), LEDGER = path.join(LOOP, 'ledger.jsonl'), EVENTS = path.join(LOOP, 'events.jsonl');
 const LAB_FILE = path.join(LOOP, 'lab.json'), STOP_FILE = path.join(LOOP, 'stop'), SLATES = path.join(LOOP, 'slates');
 const LOOP_LOG = process.env.LAB_LOOP_LOG ?? path.join(os.homedir(), 'Library/Logs/red-arena-loop.log');
-const SCREEN_SEED_SET = 'climb-screen-1', FULL_SEED_SET = 'reference';
+const SCREEN_SEED_SET = 'climb-screen-1', MEDIUM_SEED_SET = 'climb-medium-1', FULL_SEED_SET = 'reference';
+const STAGES = ['screen', 'medium', 'full'];
 const PRIMARY_NAME = 'mbp-boss';
 const BASE_BRANCH = 'combat-climb';
 const NODE = process.env.LAB_NODE ?? '/opt/homebrew/opt/node@22/bin/node';
@@ -76,9 +79,10 @@ const linesCache = new Map();
 const linesOf = (S, b) => { if (!linesCache.has(b)) linesCache.set(b, [b, ...(S.batches[b]?.extras ?? [])].flatMap(x => readLines(trialsFile(x)))); return linesCache.get(b); };
 function seedSets(S) {
     const screen = new Set((S.screen_ids ?? []).map(id => seedOf(SCREEN_SEED_SET, id, 0)));
+    const medium = new Set((S.medium_ids ?? []).map(id => seedOf(S.medium_seed_set ?? MEDIUM_SEED_SET, id, 0)));
     const ids = S.full_ids ?? trials().map(t => t.trial_id);
     const full = new Set(ids.flatMap(id => [0, 1, 2].slice(0, SUITE.repeats).map(r => seedOf(FULL_SEED_SET, id, r))));
-    return { screen, full };
+    return { screen, medium, full };
 }
 /** trial_id -> {a, b} mean scores over the machine-matched fights (a fight only against the other's same trial, seed, repeat on the same worker). */
 function pairedTrials(S, a, b, seeds) {
@@ -112,6 +116,10 @@ const GROUP = { scenario: 0, tier: 1, env: 2, blocks: 3, companion: 4 };
 function optionList() { return allOptions({ examples: true }).map(o => ({ ...o, key: o.path.join('.') })); }
 function movedIn(B, o) { const v = getp(B.settings, o.path); return v !== undefined && JSON.stringify(v) !== JSON.stringify(o.default); }
 const realBatches = (S) => Object.values(S.batches).filter(B => !B.extra_of && !B.baseline && B.settings);
+// the exam is the lab manager's: its jobs and events stay out of everything the Tester reads
+const examJob = (B) => !!B && (!!B.exam_of || B.xstage === 'exam' || !!B.status?.startsWith('exam-'));
+const hideExam = (e) => !/^exam/.test(String(e.event ?? ''));
+const incMedium = (S) => S.incumbent.screen_batch; // loop.js incOf('medium')
 const howOf = (B) => B.extra_of ? 'extra' : B.filler ? 'filler' : String(B.how ?? '').split(' ')[0] || null; // tester | filler | coordinate | random | baseline | extra
 const screenDone = (B) => !!B.screen && !['screen-queued', 'screening'].includes(B.status);
 function triedOf(S, o) {
@@ -142,7 +150,7 @@ function loopWorkers() {
     const closed = {}; const m = /closed (.*?); incumbent/.exec(last);
     if (m && m[1] !== '-') for (const part of m[1].split(/, (?=[\w-]+ \()/)) { const x = /^([\w-]+) \((.*)\)$/.exec(part.trim()); if (x) closed[x[1]] = x[2]; }
     const running = {}; const r = /running (.*?); queued/.exec(last);
-    if (r && r[1] !== '-') for (const p of r[1].split(' ')) { const [w, what] = p.split(':'); if (what) running[w] = what; }
+    if (r && r[1] !== '-') for (const p of r[1].split(' ')) { const [w, what] = p.split(':'); if (what) running[w] = /\/exam#/.test(what) ? 'a lab-manager job' : what; }
     return { at: last.slice(0, 20).trim() || null, workers: W.workers.map(w => w.disabled ? { name: w.name, open: false, why: `disabled: ${w.why_disabled ?? ''}`.trim() }
         : { name: w.name, open: !closed[w.name], why: closed[w.name] ?? (running[w.name] ? `running ${running[w.name]}` : 'open'), arenas: w.arenas, time_scale: w.time_scale ?? W.time_scale }) };
 }
@@ -156,16 +164,18 @@ C.status = () => {
     const inc = S.incumbent, IB = S.batches[inc.id];
     const q = (statuses, stage) => { const bs = Object.values(S.batches).filter(B => statuses.includes(B.status)); return { batches: bs.length, ids: bs.map(B => B.id), chunks_queued: bs.reduce((n, B) => n + (B.stages[stage]?.chunks.filter(c => c.state === 'queued').length ?? 0), 0) }; };
     const running = [];
-    for (const B of Object.values(S.batches)) for (const [stage, st] of Object.entries(B.stages)) for (const c of st.chunks) if (c.state === 'running')
+    for (const B of Object.values(S.batches)) if (!examJob(B)) for (const [stage, st] of Object.entries(B.stages)) for (const c of st.chunks) if (c.state === 'running')
         running.push({ batch: B.id, stage, chunk: c.n, worker: c.worker, trials: c.ids.length, started: c.started, minutes: Math.round((Date.now() - Date.parse(c.started)) / 60000) });
     const slim = (e) => { const { worse, screen_ids, regressions, ...rest } = e; if (Array.isArray(rest.diff)) rest.diff = rest.diff.map(d => `${d.knob} ${d.from} -> ${d.to}`).join('; '); return rest; };
-    const ev = (existsSync(EVENTS) ? readLines(EVENTS) : readLines(LEDGER)).slice(-20).map(slim);
+    const ev = (existsSync(EVENTS) ? readLines(EVENTS) : readLines(LEDGER)).filter(hideExam).slice(-20).map(slim);
     const opts = loadOptions();
     const pieces = opts.pieces.map(p => ({ piece: p.piece, by: p.by, options: p.options, status: L.pieces[p.piece]?.status ?? 'in the code', example: p.example || undefined }));
     for (const [id, p] of Object.entries(L.pieces)) if (!pieces.some(x => x.piece === id)) pieces.push({ piece: id, by: p.agent, options: p.options, status: p.status });
-    out({ incumbent: { id: inc.id, since: inc.since, screen_batch: inc.screen_batch, full_batch: inc.full_batch, settings: inc.settings, full: IB?.full ?? null, screen: IB?.screen ?? null },
+    out({ incumbent: { id: inc.id, since: inc.since, screen_batch: inc.screen_batch, medium_batch: incMedium(S), full_batch: inc.full_batch, settings: inc.settings, full: IB?.full ?? null, medium: IB?.medium ?? null, screen: IB?.screen ?? null },
+        stages: { screen: `${(S.screen_ids ?? []).length} trials x 1 (${SCREEN_SEED_SET})`, medium: `${(S.medium_ids ?? []).length} trials x 1 (${S.medium_seed_set ?? MEDIUM_SEED_SET})`, full: `${(S.full_ids ?? trials()).length} trials x ${SUITE.repeats} (${FULL_SEED_SET}, mbp-boss only)` },
         rate_last_hour: S.rate_last_hour ?? null, loop_stopped: S.stopped ?? null, stop_file: existsSync(STOP_FILE),
-        queue: { screen: q(['screen-queued', 'screening'], 'screen'), full: q(['full-queued', 'full-running'], 'full'), waiting_for_full: Object.values(S.batches).filter(B => B.status === 'waiting').map(B => B.id),
+        queue: { screen: q(['screen-queued', 'screening'], 'screen'), medium: q(['medium-queued', 'medium-running'], 'medium'), full: q(['full-queued', 'full-running'], 'full'),
+            waiting_for_medium: Object.values(S.batches).filter(B => B.status === 'waiting').map(B => B.id), waiting_for_full: Object.values(S.batches).filter(B => B.status === 'waiting-full').map(B => B.id),
             extras: Object.values(S.batches).filter(B => B.status === 'extra-running').map(B => B.id) },
         running, workers: loopWorkers().workers, recent_events: ev, events_source: existsSync(EVENTS) ? 'events.jsonl' : 'ledger.jsonl (no events.jsonl yet)',
         pending_slates: slatesPending().length, pieces, option_file_errors: opts.errors });
@@ -173,12 +183,16 @@ C.status = () => {
 
 C.results = () => {
     const S = STATE(), a = need('batch');
-    if (!S.batches[a] && a !== REF) fail(`no batch ${a} in the loop's state`);
+    if ((!S.batches[a] && a !== REF) || examJob(S.batches[a])) fail(`no batch ${a} in the loop's state`);
+    const vsArg = argv.vs && argv.vs !== true ? String(argv.vs) : null;
+    if (vsArg && ((!S.batches[vsArg] && vsArg !== REF) || examJob(S.batches[vsArg]))) fail(`no batch ${vsArg} in the loop's state`);
     const by = argv.by && argv.by !== true ? String(argv.by) : null;
     if (by && !(by in GROUP)) fail(`--by: one of ${Object.keys(GROUP).join(', ')}`);
+    const only = argv.stage && argv.stage !== true ? String(argv.stage) : null;
+    if (only && !STAGES.includes(only)) fail(`--stage: one of ${STAGES.join(', ')}`);
     const seeds = seedSets(S), stages = {};
-    for (const stage of ['screen', 'full']) {
-        const vs = argv.vs && argv.vs !== true ? String(argv.vs) : stage === 'screen' ? S.incumbent.screen_batch : S.incumbent.full_batch;
+    for (const stage of only ? [only] : STAGES) {
+        const vs = vsArg ?? (stage === 'full' ? S.incumbent.full_batch : stage === 'medium' ? incMedium(S) : S.incumbent.screen_batch);
         if (vs === a) continue;
         const pairs = pairedTrials(S, a, vs, seeds[stage]); const ids = [...pairs.keys()];
         if (!ids.length) {
@@ -196,7 +210,7 @@ C.results = () => {
         stages[stage] = r;
     }
     const B = S.batches[a];
-    out({ batch: a, diff: B?.diff_text ?? null, status: B?.status ?? null, by, rule: 'machine-matched: a fight pairs only with the other batch\'s same trial_id + seed + repeat on the same worker; lines include extras; per trial mean over its matched fights',
+    out({ batch: a, diff: B?.diff_text ?? null, status: B?.status ?? null, by, stage: only, rule: 'machine-matched: a fight pairs only with the other batch\'s same trial_id + seed + repeat on the same worker; lines include extras; per trial mean over its matched fights',
         stages, note: Object.keys(stages).length ? undefined : 'no machine-matched fights in common' });
 };
 
@@ -209,9 +223,10 @@ C.options = () => {
 
 C.history = () => {
     const S = STATE(), n = Number(argv.last ?? 30);
-    const bs = Object.values(S.batches).sort((x, y) => Date.parse(x.created) - Date.parse(y.created)).slice(-n);
+    const bs = Object.values(S.batches).filter(B => !examJob(B)).sort((x, y) => Date.parse(x.created) - Date.parse(y.created)).slice(-n);
     out({ batches: bs.map(B => ({ id: B.id, created: B.created, how: howOf(B), why: B.why ?? null, slate: B.slate ?? null, parent: B.parent, diff: B.diff_text || null, status: B.status,
         screen: B.screen ? { weighted_diff: B.screen.wmean, mean_diff: B.screen.mean, ci95: B.screen.ci, n: B.screen.n, score: B.screen.cand, vs_score: B.screen.inc, vs: B.screen.vs } : null,
+        medium: B.medium ? { weighted_diff: B.medium.wmean, mean_diff: B.medium.mean, ci95: B.medium.ci, n: B.medium.n, score: B.medium.cand, vs_score: B.medium.inc, vs: B.medium.vs, pass: B.medium.pass } : null,
         full: B.full ? { mean_diff: B.full.mean, ci95: B.full.ci, weighted_diff: B.full.wmean, n: B.full.n, vs: B.full.vs } : null })) });
 };
 
@@ -252,7 +267,16 @@ C['start-test'] = () => {
         seen.add(norm(settings));
         setups.push({ changes: x.changes, base, base_batch: base === 'incumbent' ? S.incumbent.id : base, why: x.why.trim(), settings });
     });
-    const fulls = [], cancel = [];
+    const fulls = [], cancel = [], mediums = [];
+    for (const b of doc.mediums ?? []) { // a screened setup to the medium stage (~300 trials x 1, any worker)
+        const B = S.batches[b];
+        if (!B || B.extra_of) problems.push(`mediums: ${b}: no such batch`);
+        else if (!screenDone(B)) problems.push(`mediums: ${b}: its screen is not done (${B.status})`);
+        else if (B.medium || ['medium-queued', 'medium-running'].includes(B.status)) problems.push(`mediums: ${b}: already has a medium (${B.status})`);
+        else if (B.full || !['waiting', 'rejected', 'cancelled'].includes(B.status)) problems.push(`mediums: ${b}: past the medium stage (${B.status})`);
+        else if ((doc.fulls ?? []).includes(b)) problems.push(`mediums: ${b}: also in fulls (a full skips the medium)`);
+        else mediums.push(b);
+    }
     for (const b of doc.fulls ?? []) {
         const B = S.batches[b];
         if (!B || B.extra_of) problems.push(`fulls: ${b}: no such batch`);
@@ -263,18 +287,18 @@ C['start-test'] = () => {
     for (const b of doc.cancel ?? []) {
         const B = S.batches[b];
         if (!B) problems.push(`cancel: ${b}: no such batch`);
-        else if (!['screen-queued', 'waiting', 'full-queued', 'full-running'].includes(B.status)) problems.push(`cancel: ${b}: not queued, waiting or in a full run (${B.status})`);
+        else if (!['screen-queued', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running'].includes(B.status)) problems.push(`cancel: ${b}: not queued, waiting, in a medium or in a full run (${B.status})`);
         else cancel.push(b);
     }
-    if (!setups.length && !fulls.length && !cancel.length) return out({ slate: null, accepted: 0, problems: problems.length ? problems : ['nothing to queue'] });
+    if (!setups.length && !mediums.length && !fulls.length && !cancel.length) return out({ slate: null, accepted: 0, problems: problems.length ? problems : ['nothing to queue'] });
     mkdirSync(path.join(SLATES, 'pending'), { recursive: true });
     const used = [...['pending', 'accepted', 'done', 'rejected', ''].flatMap(d => existsSync(path.join(SLATES, d)) ? readdirSync(path.join(SLATES, d)) : []), ...Object.keys(S.slates ?? {}).map(k => `${k}.json`)]
         .map(n => Number((/^slate-(\d+)\.json$/.exec(n) ?? [])[1] ?? 0));
     const num = Math.max(L.slates.next ?? 1, ...used.map(x => x + 1));
     const id = `slate-${String(num).padStart(4, '0')}`;
-    writeAtomic(path.join(SLATES, 'pending', `${id}.json`), JSON.stringify({ slate: id, created: now(), by: 'tester', note: doc.note ?? '', setups, fulls, cancel, problems }, null, 1) + '\n');
+    writeAtomic(path.join(SLATES, 'pending', `${id}.json`), JSON.stringify({ slate: id, created: now(), by: 'tester', note: doc.note ?? '', setups, mediums, fulls, cancel, problems }, null, 1) + '\n');
     L.slates.next = num + 1; saveLab(L);
-    out({ slate: id, accepted: setups.length, fulls, cancel, problems });
+    out({ slate: id, accepted: setups.length, mediums, fulls, cancel, problems });
 };
 
 // ---------------- worktrees: smoke, submit, merge ----------------
@@ -555,7 +579,12 @@ C.health = () => {
     details.log_errors = tail.filter(l => /tick error|error:|start failed|not used|failed|stopping:/i.test(l)).slice(-10).map(l => l.slice(0, 300));
     const recentErr = details.log_errors.filter(l => { const t = logTime(l); return t && Date.now() - t < 3600000; });
     if (recentErr.length) problems.push(`${recentErr.length} error line(s) in the loop's log in the last hour`);
-    out({ ok: !problems.length, problems, details });
+    // the held-out exam (here only: the Tester never sees it): each new best vs the best before it, on exam seeds
+    const exam = (S.exam?.pairs ?? []).filter(p => p.done && p.result).map(p => ({ batch: p.batch, vs: p.vs, mean: p.result.mean, ci: p.result.ci, wmean: p.result.wmean, n: p.result.n, ...(p.result.absolute ? { absolute: true } : {}), at: p.done }));
+    const examPending = (S.exam?.pairs ?? []).filter(p => !p.done).map(p => ({ batch: p.batch, vs: p.vs, queued: p.queued,
+        jobs: Object.values(S.batches).filter(B => B.exam_of && [p.batch, p.vs].includes(B.exam_of)).map(B => ({ job: B.id, of: B.exam_of, status: B.status, chunks_done: B.stages.exam.chunks.filter(c => c.state === 'done').length, chunks: B.stages.exam.chunks.length })) }));
+    for (const e of exam) if (e.vs && e.ci?.[1] < 0) problems.push(`exam: the new best ${e.batch} scores below ${e.vs} on the held-out exam (mean ${e.mean}, CI [${e.ci.join(', ')}]): the new best looks overfit to the practice fights`);
+    out({ ok: !problems.length, problems, exam, exam_pending: examPending, details });
 };
 
 C.pause = () => {
@@ -600,8 +629,9 @@ C['wake-plan'] = () => {
     // lab manager
     const lmAt = wk('lab-manager');
     const fulls = ev.filter(e => e.event === 'full-done' && t(e.at) > lmAt).length;
-    const lab_manager = fulls > 0;
-    reasons.push(`lab_manager: ${lab_manager ? 'wake' : 'no'} (${fulls} full-done since its last wake)`);
+    const exams = ev.filter(e => e.event === 'exam-done' && t(e.at) > lmAt).length;
+    const lab_manager = fulls > 0 || exams > 0;
+    reasons.push(`lab_manager: ${lab_manager ? 'wake' : 'no'} (${fulls} full-done, ${exams} exam-done since its last wake)`);
     out({ tester, ideas, lab_manager, reason: reasons.join('; '), last_wakes: Object.fromEntries(AGENTS.map(a => [a, L.wakes[a]?.at ?? null])), events: ev.length });
 };
 
@@ -609,7 +639,7 @@ C['mark-woken'] = () => {
     const agent = need('agent');
     if (!AGENTS.includes(agent)) fail(`--agent: ${AGENTS.join(', ')}`);
     const L = LAB(), ev = readLines(EVENTS);
-    const want = agent === 'tester' ? ['slate-done', 'full-done'] : agent === 'lab-manager' ? ['full-done'] : ['slate-done'];
+    const want = agent === 'tester' ? ['slate-done', 'full-done'] : agent === 'lab-manager' ? ['full-done', 'exam-done'] : ['slate-done'];
     const e = [...ev].reverse().find(x => want.includes(x.event));
     L.wakes[agent] = { at: now(), event: e ? { event: e.event, at: e.at, slate: e.slate, batch: e.batch } : null };
     saveLab(L);
@@ -622,7 +652,8 @@ C.events = () => {
     const size = statSync(EVENTS).size, start = Math.min(since, size);
     const fd = openSync(EVENTS, 'r'), buf = Buffer.alloc(size - start); readSync(fd, buf, 0, buf.length, start); closeSync(fd);
     const end = buf.lastIndexOf(0x0a) + 1; // only whole lines
-    const events = buf.subarray(0, end).toString('utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    const events = buf.subarray(0, end).toString('utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean)
+        .filter(e => !argv['no-exam'] || hideExam(e)); // --no-exam: what any agent but the lab manager may be shown
     out({ events, offset: start + end });
 };
 
