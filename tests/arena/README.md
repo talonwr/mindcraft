@@ -198,10 +198,13 @@ Workers (`workers.json`): mbp-boss (always, 6 arenas, prefers full chunks), mini
 (`~/red-arena`, portable Node 22 + Temurin 21, no Homebrew; 22:30-06:30, on AC, no input for 10 min, 3 arenas).
 fighen-vm (an LXD VM on the shared Linux box fighen, SSH alias `arena-fighen` via ProxyJump fighen, 10.213.47.10 on lxdbr0, no
 internet; the host's systemd timers `red-arena-up.timer` 21:00 / `red-arena-down.timer` 06:00 America/Phoenix launch it fresh
-from image `red-arena-base` and delete it; window 21:00-05:45, 7 arenas at **time scale 5** (`time_scale` per worker: at 10x
-its bots fall behind and score 0.22 low against mbp-boss on the same seeds); `host_gate`: no new chunk while fighen's load1 > 12
-or MemAvailable < 6 GB; `ephemeral`: the loop pushes its commit again when the fresh VM's checkout is not on it, and refuses the
+from image `red-arena-base` and delete it; 12 vCPU / 18 GiB (balloon free-page-reporting on); window 21:00-05:45, 14 arenas at **time scale 5** (`time_scale` per worker: at 10x
+its bots fall behind and score 0.22 low against mbp-boss on the same seeds); `host_gate`: no new chunk while fighen's load1 > 14
+or MemAvailable < 4 GB; `ephemeral`: the loop pushes its commit again when the fresh VM's checkout is not on it, and refuses the
 VM if package.json / patches changed since the image (rebuild it). Host files: fighen:~/red-arena/vm/README.)
+fighen-mac (Talon's work MacBook, M3 8 cores / 8 GB, SSH alias `fighen-mac`, one way from the Mini only): `~/red-arena`, portable
+Node 22 + Temurin 21 by absolute path (no Homebrew; FIGHEN's own node and processes are not touched); like mbp14: 21:00-06:00,
+AC, no input for 10 min, caffeinate; 4 arenas at time scale 10, heap 2G; guard at 25% memory free / swap +1 GB.
 `workers.json` is read again while the loop runs (when its mtime changes): a worker's new settings (arenas, time_scale,
 gates, env) apply between its chunks (a running chunk finishes as started, then its arenas are cleaned); an enabled /
 added worker gets the code before its first chunk; a disabled / removed one is cleaned and dropped after its chunk; the

@@ -196,3 +196,27 @@ portable Temurin 21.0.13.1; Homebrew node@22) and mbp14 (`~/red-arena`: portable
 from Homebrew; /opt/homebrew/bin/node still v26.15.1 after). 2-trial tests (kind test): mini 2/2 fights, memory free
 43% at the lowest (server + 2 arenas, heap 2G), swap flat; mbp14 2/2. Loop test (`--test`, looptest-0000/0001,
 kind test): baseline screen, candidate screen, full, paired comparison, merge into mbp-boss's results, clean stop.
+
+## Overnight capacity: fighen-vm 12 vCPU, fighen-mac on (2026-12-21 22:00-22:40)
+Talon 9:57 PM: up to 75% of fighen (Linux) and fighen-mac at night. Paired tests: reference settings, kind test,
+seed set `reference` repeat 0, compared seed for seed with mbp-boss's reference lines (10x, 6 arenas).
+| worker / setup | trials | score vs mbp-boss | diff (95% CI) | fights/h (whole run) |
+| --- | --- | --- | --- | --- |
+| fighen-vm 11 arenas 5x (12 vCPU) | 66 | 0.525 vs 0.518 | +0.006 (-0.066..+0.079) | 971 |
+| fighen-vm 7 arenas 5x (control) | 126 | 0.472 vs 0.562 | -0.090 (-0.139..-0.041) | 1172 |
+| fighen-vm 11 arenas 5x | 126 | 0.495 vs 0.562 | -0.066 (-0.106..-0.027) | 1179 |
+| fighen-vm 14 arenas 5x | 126 | 0.516 vs 0.560 | -0.044 (-0.091..+0.004) | 1267 |
+| fighen-mac 3 arenas 10x | 66 | 0.522 vs 0.518 | +0.004 (-0.084..+0.092) | 747 |
+| fighen-mac 3 arenas 10x | 126 | 0.517 vs 0.572 | -0.055 (-0.103..-0.007) | 889 |
+| fighen-mac 4 arenas 10x | 126 | 0.541 vs 0.572 | -0.031 (-0.071..+0.009) | 1082 |
+Same 126 seeds against each other: VM 14 vs 7 +0.041 (-0.015..+0.096), 11 vs 7 +0.025, mac 4 vs VM 11 +0.035, mac 3 vs
+VM 11 +0.008: more arenas cost nothing, and every re-run (two machines, both speeds) is 0.03-0.09 under mbp-boss's
+reference lines on those 126 seeds (golem_horde -0.2 to -0.3 everywhere), while 66 other seeds match. Either the reference
+lines run a little high there or 10x on mbp-boss differs; watch it (a screen/full pairs within the loop's own runs, so
+it does not bias keep/revert as long as a batch is compared with runs on the same mix of workers).
+fighen-vm: 12 vCPU / 18 GiB (red-arena-up.sh; was 8 / 12), balloon free-page-reporting (raw.qemu.conf: without it qemu kept
+every page the guest ever touched: 7.7 GB RSS with 0.6 GB used), 14 arenas, heap 4G; peak VM load 7.5, 8 GB used; host
+load1 <= 7.4, MemAvailable >= 9.8 GB (gate now load1 > 14 / < 4 GB). fighen-mac: ~/red-arena (Node 22.24.0, Temurin
+21.0.13.1, Paper from mbp14's copy, fresh RCON password); 4 arenas 10x heap 2G: memory free >= 53%, CPU idle >= 54%, swap
+flat; FIGHEN's node (/opt/homebrew/bin/node v26.14.0) and node processes unchanged. loop.js re-reads workers.json
+between chunks (README).
