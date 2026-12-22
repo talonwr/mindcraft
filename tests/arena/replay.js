@@ -63,7 +63,7 @@ export function keyMoments(tl) {
     const frames = [{ t: Math.min(0.5, end.t ?? 0.5), label: 'start' }];
     if (first_contact !== null) frames.push({ t: first_contact, label: 'first-contact' });
     if (spike && spike.dmg > 0) frames.push({ t: (spike.t + spike.to) / 2, label: 'damage-spike' });
-    if (death) { frames.push({ t: Math.max(0, death.t - 1), label: 'before-death' }); frames.push({ t: death.t, label: 'death' }); }
+    if (death) { frames.push({ t: Math.max(0, death.t - 2), label: 'before-death' }); frames.push({ t: Math.max(0, death.t - 0.3), label: 'death' }); } // (he respawns outside at once)
     else if (kills.length) frames.push({ t: kills.at(-1).t, label: 'last-kill' });
     else frames.push({ t: end.t ?? 0, label: 'end' });
     // fill to 6 with the first kill and the middle of the longest quiet stretch

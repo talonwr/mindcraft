@@ -322,7 +322,7 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
             const red = TIMELINE_RAW ? lastRedSample(tl_from) : null; // (lab replay) what he is doing, in the caption
             const doing = red ? `\n${(red.do ?? []).join(' ') || '-'}` : '';
             await recorder.stats(`t ${TIMELINE_RAW ? elapsed.toFixed(1).padStart(5) : elapsed.toFixed(0).padStart(3)}s   RED health ${health.toFixed(1).padStart(4)}/20   mobs left ${left}/${total}   kills ${kills}${doing}`);
-            video_map.push([round1(elapsed), vnow]);
+            video_map.push([round1(TIMELINE_RAW && age0 !== null ? (ageNow() - age0) / 20 : elapsed), vnow]); // (on the server's ticks, as the timeline)
         }
         if (left === 0) {
             // cleared only with the kills to show for it, or the mobs seen going one by one: never all at once
@@ -336,6 +336,7 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
     }
     const time = round1((Date.now() - t0) / 1000);
     const fight_end_ms = recorder?.now();
+    const age_end = TIMELINE_RAW ? ageNow() : null;
     await sleep(outcome === 'died' ? 1500 : 300); // the death message arrives
     const tl_to = TIMELINE_RAW ? rawSize() : 0;
     const watched = observer.end();
@@ -384,7 +385,7 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
     if (TIMELINE_RAW) {
         const head = { k: 'fight', trial_id: trial?.trial_id ?? null, batch: argv.batch ?? null, scenario: scenario_name, tier: tier_name, env: env_name, blocks: trial?.blocks ?? null,
             companion: level, seed, repeat, time_scale: TIME_SCALE, slot: SLOT, centre: [CX, Y, CZ], mobs: mobs.map(m => m.type), golem: !!scenario.golem, kit: kit.map(([item, n]) => `${item} x${n}`), commit: COMMIT };
-        const tail = { k: 'end', t: time, outcome: result.outcome, health_left: result.health_left, kills: result.kills, mobs: total, mobs_left: result.mobs_left,
+        const tail = { k: 'end', t: age0 !== null && age_end !== null ? round1((age_end - age0) / 20) : time, duration: time, outcome: result.outcome, health_left: result.health_left, kills: result.kills, mobs: total, mobs_left: result.mobs_left,
             damage_taken: result.damage_taken, damage_blocked: result.damage_blocked, hits_taken_by: result.hits_taken_by, golem_hits: result.golem_hits,
             death_cause: result.death_cause, companion: comp, ...(result.video ? { video: result.video } : {}) };
         const lines = fightTimeline(tl_from, tl_to, age0, head, tail);
