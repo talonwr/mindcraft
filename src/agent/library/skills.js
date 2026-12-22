@@ -5,6 +5,7 @@ import pf from 'mineflayer-pathfinder';
 import Vec3 from 'vec3';
 import settings from "../../../settings.js";
 import { S as FIGHT } from "../fight/settings.js"; // (climb) what a batch may change: src/agent/fight/
+import * as pieces from "../fight/pieces/index.js"; // (lab) option pieces: targetScore hook
 
 const blockPlaceDelay = settings.block_place_delay == null ? 0 : settings.block_place_delay;
 const useDelay = blockPlaceDelay > 0;
@@ -1294,7 +1295,7 @@ export function targetScore(bot, e, others = null) {
         score *= 1 + 0.35 * W.sweep * Math.min(round, 3);
     }
     if (bot._pick_last === e.id) score *= 1.2 ** W.keep_current;
-    return score;
+    return pieces.anyOn ? pieces.targetScore(bot, e, score) : score; // (lab) option pieces
 }
 export function scoredTarget(bot, filter, range) {
     const me = bot.entity.position;

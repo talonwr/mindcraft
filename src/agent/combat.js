@@ -3,6 +3,7 @@ import * as world from './library/world.js';
 import * as mc from '../utils/mcdata.js';
 import { faceForHit, noteHit } from './reflexes.js';
 import { S as FIGHT } from './fight/settings.js';
+import * as pieces from './fight/pieces/index.js'; // (lab) option pieces: nothing happens unless one is on
 import { say, execute } from './modes.js'; // (modes.js imports this file too: neither uses the other until a mode updates)
 
 // (z1) What to do about the enemies around the bot is one decision, and three modes act on it:
@@ -71,6 +72,7 @@ export const combat = {
             combat.action = agent.actions.currentActionLabel;
             combat.action_since = now;
         }
+        if (pieces.anyOn) { const p = await pieces.plan(agent, { bot, now, defends, goes, flees, shooter }); if (p) return p; } // (lab) a piece may take the round
         // (run) A bot on its way somewhere, at a run, is not taken off its way to fight. It was: a creeper within
         // six blocks, an arrow, a blow, each ended the walk for a fight in the open, and a walk of 650 blocks at
         // night was ten fights and a death (RED, 2026-12-16). What it is sent for is to get there. Its way bends

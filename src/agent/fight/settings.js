@@ -5,7 +5,9 @@
 // The old switches by environment variable (RED_TARGET_PICKER, RED_RING_DOOR=0, RED_ISTACK=1, RED_SHIELD_REFLEX=1)
 // still set the defaults, so a run without a batch file behaves as before; a batch file overrides them.
 
-import { readFileSync } from 'fs';
+import { readFileSync, readdirSync, existsSync } from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 
 const env = process.env;
 export const DEFAULTS = {
@@ -38,6 +40,26 @@ export const DEFAULTS = {
     },
 };
 
+// (lab) Option pieces: every option in tests/arena/options/<piece>.json gets its default here (always "off" / "v1"),
+// so a batch that does not mention a piece's options fights exactly as before. Core keys are never overwritten; the
+// files are checked by tests/arena/suite.js (loadOptions) and lab.js, a file that does not parse is skipped.
+export const OPTIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../tests/arena/options');
+export const OPTIONS = []; // [{path, default, piece}]
+if (existsSync(OPTIONS_DIR)) for (const n of readdirSync(OPTIONS_DIR).filter(n => n.endsWith('.json')).sort()) {
+    try {
+        const doc = JSON.parse(readFileSync(path.join(OPTIONS_DIR, n), 'utf8'));
+        for (const o of doc.options ?? []) {
+            const p = String(o.path).split('.');
+            if (p.length < 2 || !/^[a-z0-9-]+$/.test(doc.piece ?? '')) continue;
+            let x = DEFAULTS;
+            for (const k of p.slice(0, -1)) { if (x[k] !== undefined && (typeof x[k] !== 'object' || x[k] === null)) { x = null; break; } x = x[k] ??= {}; }
+            if (!x || p.at(-1) in x) continue; // a core value: left as it is
+            x[p.at(-1)] = o.default;
+            OPTIONS.push({ path: o.path, default: o.default, piece: doc.piece });
+        }
+    } catch (err) { console.error(`fight options ${n}: ${err.message}; skipped`); }
+}
+
 function merge(base, over) {
     if (!over || typeof over !== 'object' || Array.isArray(over)) return over ?? base;
     const out = { ...base };
@@ -48,7 +70,7 @@ function merge(base, over) {
 /** The defaults with a batch file's settings over them (the file's "settings" key, or the file itself). */
 export function resolveSettings(batch = null) {
     const s = batch?.settings ?? batch ?? {};
-    return merge(DEFAULTS, { target: s.target, reflexes: s.reflexes, tactics: s.tactics });
+    return merge(DEFAULTS, Object.fromEntries(Object.keys(DEFAULTS).map(k => [k, s[k]]))); // target, reflexes, tactics (+ a piece's own top-level group)
 }
 
 let batch = null;

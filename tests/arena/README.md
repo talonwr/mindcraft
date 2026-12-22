@@ -215,3 +215,20 @@ worker's arena processes, by path / pid file / cwd) on: memory free < 30% or swa
 15 min. Results land on mbp-boss in `results/<batch>/` (trials.jsonl + meta.json with `loop`), as the dashboard reads.
 Stops itself after 72 h from its first start, 45 min with no new fight, 5 tick errors or 9 failed chunk starts in a
 row, or 3 stages in a row with under half their fights.
+
+### The lab (`lab.js`, option pieces; LAB.md)
+`node tests/arena/lab.js <command>` prints one JSON object (`{"error": ...}` and exit 1 on an error): status, results,
+options, history, start-test (slates to `results/loop/slates/pending/`), smoke, submit, merge, reject, decline, health,
+pause, resume, wake-plan, mark-woken, events. Its own state: `results/loop/lab.json`.
+**Option pieces**: `options/<piece>.json` (`piece`, `by` tactician | designer, `why`, `options: [{path, schema, default,
+description}]`; schema boolean, integer / number with minimum + maximum, or enum; defaults off: false, "off", or "v1" for a
+`<tactic>.version`). `suite.js` validates them (`loadOptions`), adds their paths to `validateBatch`, and `allOptions()` lists
+core + piece knobs in loop.js's KNOBS shape (`withOptionDefaults(settings)` fills a piece's defaults in). The bot gets every
+option's default in `src/agent/fight/settings.js`, so a batch that leaves a piece out fights exactly as before. Code:
+`src/agent/fight/pieces/<piece>/index.js`, loaded by `pieces/index.js` only when one of its options is not at its default;
+hooks `install(bot)` (reflexes.js), `plan(agent, ctx)` (combat.js, each round, may take it), `targetScore(bot, e, score)`
+(skills.targetScore), `versions` + `pick(path, v1)` (the Designer's switch). Option files are not locked.
+**Smoke checkout** (mbp-boss, set up once): `~/builds/mc-arena-smoke/mindcraft` (a git repo that takes pushes, detached;
+node_modules copied from ~/builds/mc-arena/mindcraft), `~/builds/mc-arena-smoke/server` (the arena server's files without
+its world; server 25690, RCON 25700, query 25765), slots 20-21 (MindServer 8150-8151), time scale 10, heap 2G. The first
+smoke on a fresh world fights during world generation (RED dies in seconds): run one throwaway smoke after a new world.

@@ -47,9 +47,123 @@ export function codeHash(settings) {
     return h.digest('hex').slice(0, 16);
 }
 
-/** Checks a batch file against batch.schema.json (the subset of JSON Schema it uses). Returns a list of errors. */
+// ---------------- option pieces (the lab: tests/arena/options/<piece>.json) ----------------
+// A piece adds options beyond batch.schema.json's core ones: {"piece": "<id>", "by": "tactician|designer", "why": "...",
+// "options": [{"path": "tactics.strafe.on", "schema": {...}, "default": false, "description": "one line"}]}. A schema is
+// {"type": "boolean"}, {"type": "integer"|"number", "minimum", "maximum"} or {"enum": [...]}. Defaults are "off": a boolean
+// false, an enum "off" (or "v1" for a version). "<tactic>.version" (the Designer's convention): enum ["v1", "v2", ...],
+// default "v1" = today's code. A batch that leaves a piece's option out gets its default (src/agent/fight/settings.js),
+// so batches that do not mention a piece fight exactly as before. Option files are not locked: adding one never
+// changes harness_hash. A broken file is left out here (its paths are then "not a setting"); lab.js reports it.
+export const OPTIONS_DIR = path.join(here, 'options');
+const SCHEMA_FILE = path.join(here, 'batch.schema.json');
+const coreSchema = () => JSON.parse(readFileSync(SCHEMA_FILE, 'utf8'));
+const PATH_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,4}$/;
+const coreLeaf = (schema, p) => { let s = schema.properties.settings; for (const k of p) { if (!s?.properties?.[k]) return { leaf: false, node: s, missing: true }; s = s.properties[k]; } return { leaf: !(s.type === 'object' && s.properties), node: s }; };
+function checkValue(v, s) { // one option value against its schema: null or the error
+    if (s.enum) return s.enum.includes(v) ? null : `${JSON.stringify(v)} not one of ${s.enum.join(', ')}`;
+    if (s.type === 'boolean') return typeof v === 'boolean' ? null : 'not a boolean';
+    if (s.type === 'integer' || s.type === 'number') {
+        if (typeof v !== 'number' || !Number.isFinite(v) || (s.type === 'integer' && !Number.isInteger(v))) return `not ${s.type === 'integer' ? 'an integer' : 'a number'}`;
+        if (s.minimum !== undefined && v < s.minimum) return `${v} < ${s.minimum}`;
+        if (s.maximum !== undefined && v > s.maximum) return `${v} > ${s.maximum}`;
+        return null;
+    }
+    return 'schema has no type';
+}
+/** Checks one option file (parsed) against the convention; `taken`: paths already claimed (path -> origin). Returns errors. */
+export function validateOptionFile(doc, file = null, taken = new Map(), schema = coreSchema()) {
+    const errs = [], at = file ? path.basename(file) : 'options';
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return [`${at}: not an object`];
+    if (typeof doc.piece !== 'string' || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(doc.piece)) errs.push(`${at}: piece must match ^[a-z0-9][a-z0-9-]{0,40}$`);
+    else if (file && path.basename(file) !== `${doc.piece}.json`) errs.push(`${at}: file must be named ${doc.piece}.json`);
+    if (!['tactician', 'designer'].includes(doc.by)) errs.push(`${at}: by must be tactician or designer`);
+    if (typeof doc.why !== 'string' || !doc.why.trim()) errs.push(`${at}: why is required`);
+    if (!Array.isArray(doc.options) || !doc.options.length) { errs.push(`${at}: options must be a non-empty list`); return errs; }
+    for (const [i, o] of doc.options.entries()) {
+        const w = `${at}: options[${i}]${o?.path ? ` (${o.path})` : ''}`;
+        if (!o || typeof o !== 'object') { errs.push(`${w}: not an object`); continue; }
+        if (typeof o.path !== 'string' || !PATH_RE.test(o.path)) { errs.push(`${w}: path must be dotted lower_case words, 2-5 deep`); continue; }
+        const p = o.path.split('.'), s = o.schema;
+        if (!s || typeof s !== 'object') { errs.push(`${w}: schema is required`); continue; }
+        const keys = Object.keys(s).filter(k => !['type', 'minimum', 'maximum', 'enum', 'description'].includes(k));
+        if (keys.length) errs.push(`${w}: schema may only use type, minimum, maximum, enum (not ${keys.join(', ')})`);
+        if (s.enum) {
+            if (!Array.isArray(s.enum) || s.enum.length < 2 || new Set(s.enum).size !== s.enum.length || !s.enum.every(x => typeof x === 'string' || typeof x === 'number')) errs.push(`${w}: enum must list 2+ distinct strings / numbers`);
+        } else if (s.type === 'integer' || s.type === 'number') {
+            if (!Number.isFinite(s.minimum) || !Number.isFinite(s.maximum) || s.minimum >= s.maximum) errs.push(`${w}: a number needs minimum < maximum`);
+        } else if (s.type !== 'boolean') errs.push(`${w}: schema must be boolean, integer, number (with minimum, maximum) or an enum`);
+        const bad = checkValue(o.default, s);
+        if (bad) errs.push(`${w}: default ${bad}`);
+        if (typeof o.description !== 'string' || !o.description.trim() || /\n/.test(o.description) || o.description.length > 200) errs.push(`${w}: description: one line, 1-200 characters`);
+        if (p.at(-1) === 'version') {
+            if (!s.enum || s.enum[0] !== 'v1' || !s.enum.every(x => /^v\d+$/.test(x))) errs.push(`${w}: a version is an enum ["v1", "v2", ...] starting with v1`);
+            if (o.default !== 'v1') errs.push(`${w}: a version defaults to "v1" (today's code)`);
+        } else if (s.type === 'boolean' && o.default !== false) errs.push(`${w}: a switch defaults to false (off)`);
+        else if (s.enum && o.default !== 'off') errs.push(`${w}: a choice defaults to "off" (and lists it)`);
+        const c = coreLeaf(schema, p);
+        if (!c.missing) errs.push(`${w}: ${o.path} is a core setting (batch.schema.json)`);
+        for (let k = 1; k < p.length; k++) { const pre = coreLeaf(schema, p.slice(0, k)); if (!pre.missing && pre.leaf) errs.push(`${w}: ${p.slice(0, k).join('.')} is a core value, not a group`); }
+        for (const [q, by] of taken) {
+            if (q === o.path) errs.push(`${w}: ${o.path} is already an option of ${by}`);
+            else if (q.startsWith(o.path + '.') || o.path.startsWith(q + '.')) errs.push(`${w}: ${o.path} overlaps ${q} (${by})`);
+        }
+        if (!errs.some(e => e.startsWith(w))) taken.set(o.path, doc.piece);
+    }
+    return errs;
+}
+/** Every option file: {pieces: [{piece, by, why, file, options}], options: [{path, schema, default, description, origin}], errors: [...]}. */
+export function loadOptions(dir = OPTIONS_DIR) {
+    const out = { pieces: [], options: [], errors: [] };
+    if (!existsSync(dir)) return out;
+    const schema = coreSchema(), taken = new Map();
+    for (const n of readdirSync(dir).filter(n => n.endsWith('.json')).sort()) {
+        const f = path.join(dir, n);
+        let doc; try { doc = JSON.parse(readFileSync(f, 'utf8')); } catch (e) { out.errors.push(`${n}: ${e.message}`); continue; }
+        const trial = new Map(taken), errs = validateOptionFile(doc, f, trial, schema);
+        if (errs.length) { out.errors.push(...errs); continue; } // a broken file is left out whole
+        for (const [k, v] of trial) taken.set(k, v);
+        out.pieces.push({ piece: doc.piece, by: doc.by, why: doc.why, file: f, example: !!doc.example, options: doc.options.map(o => o.path) });
+        for (const o of doc.options) out.options.push({ path: o.path, schema: o.schema, default: o.default, description: o.description, origin: doc.piece, by: doc.by });
+    }
+    return out;
+}
+/** batch.schema.json with every valid option file's paths added under settings (new groups closed, additionalProperties false). */
+export function fullSchema(opts = loadOptions()) {
+    const schema = coreSchema();
+    for (const o of opts.options) {
+        let s = schema.properties.settings; const p = o.path.split('.');
+        for (const k of p.slice(0, -1)) { s.properties[k] ??= { type: 'object', additionalProperties: false, properties: {} }; s = s.properties[k]; }
+        s.properties[p.at(-1)] = o.schema;
+    }
+    return schema;
+}
+/** Every knob the loop may move: core (batch.schema.json, origin "core", default the reference batch's value) then each
+ * option file's, in loop.js's KNOBS shape {path: [...], type, min, max, enum} plus default, description, origin.
+ * Pieces marked "example": true (the plumbing's proof) are left out unless {examples: true}. */
+export function allOptions({ examples = false } = {}) {
+    const out = [];
+    let ref = {}; try { ref = JSON.parse(readFileSync(path.join(here, 'batches', 'reference.json'), 'utf8')).settings; } catch {}
+    (function walk(s, at) {
+        if (s.type === 'object' && s.properties) { for (const [k, v] of Object.entries(s.properties)) walk(v, [...at, k]); return; }
+        out.push({ path: at, type: s.enum ? 'enum' : s.type, min: s.minimum, max: s.maximum, enum: s.enum, default: at.reduce((x, k) => x?.[k], ref), description: s.description ?? null, origin: 'core' });
+    })(coreSchema().properties.settings, []);
+    const opts = loadOptions();
+    const skip = new Set(opts.pieces.filter(p => p.example && !examples).map(p => p.piece));
+    for (const o of opts.options) if (!skip.has(o.origin)) out.push({ path: o.path.split('.'), type: o.schema.enum ? 'enum' : o.schema.type, min: o.schema.minimum, max: o.schema.maximum, enum: o.schema.enum, default: o.default, description: o.description, origin: o.origin });
+    return out;
+}
+/** A copy of settings with every option file's default filled in where the settings leave it out (core keys untouched). */
+export function withOptionDefaults(settings, opts = loadOptions()) {
+    const s = JSON.parse(JSON.stringify(settings ?? {}));
+    for (const o of opts.options) { const p = o.path.split('.'); let x = s; for (const k of p.slice(0, -1)) x = x[k] ??= {}; if (!(p.at(-1) in x)) x[p.at(-1)] = o.default; }
+    return s;
+}
+
+/** Checks a batch file against batch.schema.json plus the option files' paths (the subset of JSON Schema it uses).
+ * Option paths a batch leaves out are fine (they take their defaults). Returns a list of errors. */
 export function validateBatch(doc) {
-    const schema = JSON.parse(readFileSync(path.join(here, 'batch.schema.json'), 'utf8'));
+    const schema = fullSchema();
     const errs = [];
     const check = (v, s, at) => {
         if (s.enum && !s.enum.includes(v)) return errs.push(`${at}: ${JSON.stringify(v)} not one of ${s.enum.join(', ')}`);

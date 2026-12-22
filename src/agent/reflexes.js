@@ -4,6 +4,7 @@
 // (src/utils/tick.js), which says how cheap anything here has to be.
 import { Vec3 } from 'vec3';
 import { onTick } from '../utils/tick.js';
+import { install as installPieces } from './fight/pieces/index.js'; // (lab) option pieces
 
 /** Starts the reflexes for a bot. Called once, right after initBot. */
 export function installReflexes(bot) {
@@ -13,6 +14,7 @@ export function installReflexes(bot) {
     watchHazards(bot);
     watchHollows(bot);
     watchStruck(bot);
+    installPieces(bot); // (lab) only the pieces switched on in this batch; none: nothing
 }
 
 // (red) A hit made by reflex or in passing does not turn the bot: its yaw is the pathfinder's, and a tick of walking

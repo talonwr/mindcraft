@@ -1,0 +1,637 @@
+#!/usr/bin/env node
+// (lab) The lab's CLI (tests/arena/LAB.md): what the Tester, Tactician, Designer and lab manager reach through their MCP
+// tools. Every command prints ONE JSON object on stdout; an error prints {"error": "..."} and exits 1.
+// Reads the loop's state (results/loop/state.json, ledger.jsonl, events.jsonl, results/<batch>/trials.jsonl); its own
+// state is results/loop/lab.json. Run from the lab checkout (the loop's): node tests/arena/lab.js <command> [--flags]
+//
+//   status | options | history [--last 30] | results --batch A [--vs B] [--by scenario|env|tier|companion|blocks]
+//   start-test --slate <file|->                         (Tester) queue a slate: results/loop/slates/pending/slate-NNNN.json
+//   smoke --worktree <dir> [--settings f] [--fights 10] [--trials id,id]   ~10 real fights on mbp-boss (~/builds/mc-arena-smoke)
+//   submit --worktree <dir> --agent tactician|designer --summary "..."   (checks only; --base <ref> checks against another base than origin/combat-climb)
+//   merge --worktree <dir> --agent <name> [--dry]       rebase onto origin/combat-climb, check again, push to combat-climb
+//   reject --agent <name> --reason "..." | decline --agent <name> --reason "..."
+//   health | pause --reason "..." | resume | wake-plan | mark-woken --agent <name> | events [--since <byte offset>]
+// LAB_RESULTS=<dir> reads / writes another results directory (tests).
+
+import { spawnSync, execFileSync } from 'child_process';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, renameSync, readdirSync, statSync, unlinkSync, openSync, readSync, closeSync } from 'fs';
+import path from 'path';
+import os from 'os';
+import { fileURLToPath } from 'url';
+import { trials, seedOf, validateBatch, allOptions, loadOptions, withOptionDefaults, LOCKED, SUITE } from './suite.js';
+import { trialScore, trialScores, NORTH } from './score.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.join(here, '../..');
+const RES = process.env.LAB_RESULTS ? path.resolve(process.env.LAB_RESULTS) : path.join(here, 'results');
+const LOOP = path.join(RES, 'loop');
+const STATE_FILE = path.join(LOOP, 'state.json'), LEDGER = path.join(LOOP, 'ledger.jsonl'), EVENTS = path.join(LOOP, 'events.jsonl');
+const LAB_FILE = path.join(LOOP, 'lab.json'), STOP_FILE = path.join(LOOP, 'stop'), SLATES = path.join(LOOP, 'slates');
+const LOOP_LOG = process.env.LAB_LOOP_LOG ?? path.join(os.homedir(), 'Library/Logs/red-arena-loop.log');
+const SCREEN_SEED_SET = 'climb-screen-1', FULL_SEED_SET = 'reference';
+const PRIMARY_NAME = 'mbp-boss';
+const BASE_BRANCH = 'combat-climb';
+const NODE = process.env.LAB_NODE ?? '/opt/homebrew/opt/node@22/bin/node';
+const SMOKE = { home: '~/builds/mc-arena-smoke', dir: 'builds/mc-arena-smoke/mindcraft', first_slot: 20, max_arenas: 2, time_scale: 10, wait_min: 25, heap: '2G' };
+const AGENTS = ['tester', 'tactician', 'designer', 'lab-manager'];
+const IDEAS = ['tactician', 'designer'];
+
+// ---------------- plumbing ----------------
+class LabError extends Error {}
+const fail = (m) => { throw new LabError(m); };
+const out = (o) => { process.stdout.write(JSON.stringify(o) + '\n'); };
+const argv = { _: [] };
+for (let i = 2; i < process.argv.length; i++) {
+    const a = process.argv[i];
+    if (!a.startsWith('--')) { argv._.push(a); continue; }
+    const k = a.slice(2), v = process.argv[i + 1];
+    if (v === undefined || (v.startsWith('--') && v !== '-')) argv[k] = true; else { argv[k] = v; i++; }
+}
+const need = (k) => (argv[k] === undefined || argv[k] === true) ? fail(`--${k} is required`) : String(argv[k]);
+const now = () => new Date().toISOString();
+const readJSON = (f, dflt) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return dflt; } };
+const readLines = (f) => existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean) : [];
+const writeAtomic = (f, s) => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f + '.tmp', s); renameSync(f + '.tmp', f); };
+const STATE = () => { const s = readJSON(STATE_FILE, null); if (!s) fail(`no loop state at ${STATE_FILE}`); return s; };
+const LAB = () => ({ wakes: {}, pieces: {}, smokes: {}, slates: { next: 1 }, ...readJSON(LAB_FILE, {}) });
+const saveLab = (L) => writeAtomic(LAB_FILE, JSON.stringify(L, null, 1) + '\n');
+const event = (o) => { mkdirSync(LOOP, { recursive: true }); appendFileSync(EVENTS, JSON.stringify({ at: now(), ...o }) + '\n'); };
+const WORKERS = () => readJSON(path.join(here, 'workers.json'), { workers: [] });
+const logTime = (l) => { const t = Date.parse(String(l ?? '').slice(0, 20).replace(',', '')); return Number.isFinite(t) ? t : null; }; // the loop's log: "12/22/2026, 10:50:22 ..." (Phoenix, this Mac's zone)
+const r4 = (x) => x === null || x === undefined || !Number.isFinite(x) ? null : +x.toFixed(4);
+const getp = (o, p) => (Array.isArray(p) ? p : p.split('.')).reduce((x, k) => x?.[k], o);
+const setp = (o, p, v) => { const k = p.split('.'); let x = o; for (const s of k.slice(0, -1)) x = x[s] ??= {}; x[k.at(-1)] = v; };
+
+// ---------------- the loop's lines, paired machine for machine (as loop.js paired()) ----------------
+const NS = NORTH();
+const REF = NS.difficulty_weighting.reference_batch, MINW = NS.difficulty_weighting.min_weight;
+const trialsFile = (b) => path.join(RES, b, 'trials.jsonl');
+const workerOf = (l) => l.worker ?? PRIMARY_NAME;
+const lineKey = (l) => `${l.trial_id}|${l.seed}|${l.repeat}`;
+let _ref = null;
+const refScores = () => _ref ??= trialScores(readLines(trialsFile(REF)), NS);
+const weight = (id) => refScores().has(id) ? Math.max(MINW, 1 - refScores().get(id)) : 1;
+const T975 = (df) => df >= 120 ? 1.98 : df >= 60 ? 2.0 : df >= 30 ? 2.04 : df >= 20 ? 2.09 : df >= 10 ? 2.23 : df >= 5 ? 2.57 : df >= 2 ? 4.3 : 12.7;
+const linesCache = new Map();
+const linesOf = (S, b) => { if (!linesCache.has(b)) linesCache.set(b, [b, ...(S.batches[b]?.extras ?? [])].flatMap(x => readLines(trialsFile(x)))); return linesCache.get(b); };
+function seedSets(S) {
+    const screen = new Set((S.screen_ids ?? []).map(id => seedOf(SCREEN_SEED_SET, id, 0)));
+    const ids = S.full_ids ?? trials().map(t => t.trial_id);
+    const full = new Set(ids.flatMap(id => [0, 1, 2].slice(0, SUITE.repeats).map(r => seedOf(FULL_SEED_SET, id, r))));
+    return { screen, full };
+}
+/** trial_id -> {a, b} mean scores over the machine-matched fights (a fight only against the other's same trial, seed, repeat on the same worker). */
+function pairedTrials(S, a, b, seeds) {
+    const inc = new Map();
+    for (const l of linesOf(S, b)) {
+        if (!seeds.has(l.seed)) continue; const s = trialScore(l, NS); if (s === null) continue;
+        const k = `${lineKey(l)}|${workerOf(l)}`; if (!inc.has(k)) inc.set(k, []); inc.get(k).push(s);
+    }
+    const A = new Map(), B = new Map();
+    for (const l of linesOf(S, a)) {
+        if (!seeds.has(l.seed)) continue; const s = trialScore(l, NS); if (s === null) continue;
+        const m = inc.get(`${lineKey(l)}|${workerOf(l)}`); if (!m) continue;
+        const x = A.get(l.trial_id) ?? [0, 0], y = B.get(l.trial_id) ?? [0, 0];
+        x[0] += s; x[1]++; y[0] += m.reduce((p, q) => p + q, 0) / m.length; y[1]++;
+        A.set(l.trial_id, x); B.set(l.trial_id, y);
+    }
+    return new Map([...A.keys()].map(id => [id, { a: A.get(id)[0] / A.get(id)[1], b: B.get(id)[0] / B.get(id)[1] }]));
+}
+function summarize(pairs, ids) {
+    const d = ids.map(id => pairs.get(id).a - pairs.get(id).b), n = d.length;
+    if (!n) return { n: 0 };
+    const mean = d.reduce((x, y) => x + y, 0) / n;
+    const sd = n > 1 ? Math.sqrt(d.reduce((x, y) => x + (y - mean) ** 2, 0) / (n - 1)) : 0, half = T975(n - 1) * sd / Math.sqrt(n);
+    let sw = 0, swd = 0, sa = 0, sb = 0;
+    ids.forEach((id, i) => { const w = weight(id); sw += w; swd += w * d[i]; sa += w * pairs.get(id).a; sb += w * pairs.get(id).b; });
+    return { n, mean_diff: r4(mean), ci95: [r4(mean - half), r4(mean + half)], weighted_diff: r4(swd / sw), score: r4(sa / sw), vs_score: r4(sb / sw) };
+}
+const GROUP = { scenario: 0, tier: 1, env: 2, blocks: 3, companion: 4 };
+
+// ---------------- batches: what moved, how it did ----------------
+function optionList() { return allOptions({ examples: true }).map(o => ({ ...o, key: o.path.join('.') })); }
+function movedIn(B, o) { const v = getp(B.settings, o.path); return v !== undefined && JSON.stringify(v) !== JSON.stringify(o.default); }
+const realBatches = (S) => Object.values(S.batches).filter(B => !B.extra_of && !B.baseline && B.settings);
+const howOf = (B) => B.extra_of ? 'extra' : B.filler ? 'filler' : String(B.how ?? '').split(' ')[0] || null; // tester | filler | coordinate | random | baseline | extra
+const screenDone = (B) => !!B.screen && !['screen-queued', 'screening'].includes(B.status);
+function triedOf(S, o) {
+    const moved = realBatches(S).filter(B => movedIn(B, o));
+    const screened = moved.filter(screenDone), fulled = moved.filter(B => B.full);
+    const bs = screened.sort((x, y) => (y.screen.wmean ?? -9) - (x.screen.wmean ?? -9))[0];
+    const bf = fulled.sort((x, y) => (y.full.wmean ?? -9) - (x.full.wmean ?? -9))[0];
+    return { batches: moved.length, screened: screened.length, fulls: fulled.length,
+        best_screen: bs ? { batch: bs.id, weighted_diff: bs.screen.wmean, n: bs.screen.n, value: getp(bs.settings, o.path) } : null,
+        best_full: bf ? { batch: bf.id, mean_diff: bf.full.mean, ci95: bf.full.ci, weighted_diff: bf.full.wmean, value: getp(bf.settings, o.path) } : null };
+}
+function pieceTried(S, L, piece) { // LAB.md: tried = an option of it moved in >= 3 screened batches or in >= 1 full
+    const paths = new Set(L.pieces[piece]?.options ?? []);
+    const os = optionList().filter(o => paths.has(o.key));
+    return os.some(o => { const t = triedOf(S, o); return t.screened >= 3 || t.fulls >= 1; });
+}
+
+// ---------------- the loop's log: its view of the workers ----------------
+function tailFile(f, bytes = 400000) {
+    if (!existsSync(f)) return '';
+    const size = statSync(f).size, start = Math.max(0, size - bytes), fd = openSync(f, 'r'), buf = Buffer.alloc(size - start);
+    readSync(fd, buf, 0, buf.length, start); closeSync(fd);
+    return buf.toString('utf8');
+}
+function loopWorkers() {
+    const W = WORKERS(), log = tailFile(LOOP_LOG, 200000).split('\n');
+    const last = [...log].reverse().find(l => / loop fights/.test(l)) ?? '';
+    const closed = {}; const m = /closed (.*?); incumbent/.exec(last);
+    if (m && m[1] !== '-') for (const part of m[1].split(/, (?=[\w-]+ \()/)) { const x = /^([\w-]+) \((.*)\)$/.exec(part.trim()); if (x) closed[x[1]] = x[2]; }
+    const running = {}; const r = /running (.*?); queued/.exec(last);
+    if (r && r[1] !== '-') for (const p of r[1].split(' ')) { const [w, what] = p.split(':'); if (what) running[w] = what; }
+    return { at: last.slice(0, 20).trim() || null, workers: W.workers.map(w => w.disabled ? { name: w.name, open: false, why: `disabled: ${w.why_disabled ?? ''}`.trim() }
+        : { name: w.name, open: !closed[w.name], why: closed[w.name] ?? (running[w.name] ? `running ${running[w.name]}` : 'open'), arenas: w.arenas, time_scale: w.time_scale ?? W.time_scale }) };
+}
+function slatesPending() { const d = path.join(SLATES, 'pending'); return existsSync(d) ? readdirSync(d).filter(n => /^slate-\d+\.json$/.test(n)).sort() : []; }
+
+// ---------------- commands ----------------
+const C = {};
+
+C.status = () => {
+    const S = STATE(), L = LAB();
+    const inc = S.incumbent, IB = S.batches[inc.id];
+    const q = (statuses, stage) => { const bs = Object.values(S.batches).filter(B => statuses.includes(B.status)); return { batches: bs.length, ids: bs.map(B => B.id), chunks_queued: bs.reduce((n, B) => n + (B.stages[stage]?.chunks.filter(c => c.state === 'queued').length ?? 0), 0) }; };
+    const running = [];
+    for (const B of Object.values(S.batches)) for (const [stage, st] of Object.entries(B.stages)) for (const c of st.chunks) if (c.state === 'running')
+        running.push({ batch: B.id, stage, chunk: c.n, worker: c.worker, trials: c.ids.length, started: c.started, minutes: Math.round((Date.now() - Date.parse(c.started)) / 60000) });
+    const slim = (e) => { const { worse, screen_ids, regressions, ...rest } = e; if (Array.isArray(rest.diff)) rest.diff = rest.diff.map(d => `${d.knob} ${d.from} -> ${d.to}`).join('; '); return rest; };
+    const ev = (existsSync(EVENTS) ? readLines(EVENTS) : readLines(LEDGER)).slice(-20).map(slim);
+    const opts = loadOptions();
+    const pieces = opts.pieces.map(p => ({ piece: p.piece, by: p.by, options: p.options, status: L.pieces[p.piece]?.status ?? 'in the code', example: p.example || undefined }));
+    for (const [id, p] of Object.entries(L.pieces)) if (!pieces.some(x => x.piece === id)) pieces.push({ piece: id, by: p.agent, options: p.options, status: p.status });
+    out({ incumbent: { id: inc.id, since: inc.since, screen_batch: inc.screen_batch, full_batch: inc.full_batch, settings: inc.settings, full: IB?.full ?? null, screen: IB?.screen ?? null },
+        rate_last_hour: S.rate_last_hour ?? null, loop_stopped: S.stopped ?? null, stop_file: existsSync(STOP_FILE),
+        queue: { screen: q(['screen-queued', 'screening'], 'screen'), full: q(['full-queued', 'full-running'], 'full'), waiting_for_full: Object.values(S.batches).filter(B => B.status === 'waiting').map(B => B.id),
+            extras: Object.values(S.batches).filter(B => B.status === 'extra-running').map(B => B.id) },
+        running, workers: loopWorkers().workers, recent_events: ev, events_source: existsSync(EVENTS) ? 'events.jsonl' : 'ledger.jsonl (no events.jsonl yet)',
+        pending_slates: slatesPending().length, pieces, option_file_errors: opts.errors });
+};
+
+C.results = () => {
+    const S = STATE(), a = need('batch');
+    if (!S.batches[a] && a !== REF) fail(`no batch ${a} in the loop's state`);
+    const by = argv.by && argv.by !== true ? String(argv.by) : null;
+    if (by && !(by in GROUP)) fail(`--by: one of ${Object.keys(GROUP).join(', ')}`);
+    const seeds = seedSets(S), stages = {};
+    for (const stage of ['screen', 'full']) {
+        const vs = argv.vs && argv.vs !== true ? String(argv.vs) : stage === 'screen' ? S.incumbent.screen_batch : S.incumbent.full_batch;
+        if (vs === a) continue;
+        const pairs = pairedTrials(S, a, vs, seeds[stage]); const ids = [...pairs.keys()];
+        if (!ids.length) {
+            const per = (b) => { const c = {}; for (const l of linesOf(S, b)) if (seeds[stage].has(l.seed)) c[workerOf(l)] = (c[workerOf(l)] ?? 0) + 1; return c; };
+            const wa = per(a), wb = per(vs);
+            if (Object.keys(wa).length) stages[stage] = { vs, n: 0, note: 'no machine-matched fights: the two ran on different workers (an extra of the other on these workers is needed)', fights_by_worker: { [a]: wa, [vs]: wb } };
+            continue;
+        }
+        const r = { vs, ...summarize(pairs, ids),
+            worst: ids.map(id => ({ trial_id: id, score: r4(pairs.get(id).a), vs_score: r4(pairs.get(id).b), diff: r4(pairs.get(id).a - pairs.get(id).b) })).sort((x, y) => x.diff - y.diff).slice(0, 10) };
+        if (by) {
+            const g = new Map(); for (const id of ids) { const k = id.split('|')[GROUP[by]]; g.set(k, [...(g.get(k) ?? []), id]); }
+            r.groups = Object.fromEntries([...g].sort().map(([k, v]) => [k, summarize(pairs, v)]));
+        }
+        stages[stage] = r;
+    }
+    const B = S.batches[a];
+    out({ batch: a, diff: B?.diff_text ?? null, status: B?.status ?? null, by, rule: 'machine-matched: a fight pairs only with the other batch\'s same trial_id + seed + repeat on the same worker; lines include extras; per trial mean over its matched fights',
+        stages, note: Object.keys(stages).length ? undefined : 'no machine-matched fights in common' });
+};
+
+C.options = () => {
+    const S = STATE(), opts = loadOptions();
+    const list = optionList().map(o => { const t = triedOf(S, o); return { path: o.key, type: o.type, ...(o.enum ? { enum: o.enum } : {}), ...(o.min !== undefined ? { min: o.min, max: o.max } : {}),
+        default: o.default, description: o.description, origin: o.origin, new: t.batches === 0, tried: t }; });
+    out({ options: list, count: list.length, option_file_errors: opts.errors });
+};
+
+C.history = () => {
+    const S = STATE(), n = Number(argv.last ?? 30);
+    const bs = Object.values(S.batches).sort((x, y) => Date.parse(x.created) - Date.parse(y.created)).slice(-n);
+    out({ batches: bs.map(B => ({ id: B.id, created: B.created, how: howOf(B), why: B.why ?? null, slate: B.slate ?? null, parent: B.parent, diff: B.diff_text || null, status: B.status,
+        screen: B.screen ? { weighted_diff: B.screen.wmean, mean_diff: B.screen.mean, ci95: B.screen.ci, n: B.screen.n, score: B.screen.cand, vs_score: B.screen.inc, vs: B.screen.vs } : null,
+        full: B.full ? { mean_diff: B.full.mean, ci95: B.full.ci, weighted_diff: B.full.wmean, n: B.full.n, vs: B.full.vs } : null })) });
+};
+
+C['start-test'] = () => {
+    const S = STATE(), L = LAB(), src = need('slate');
+    let doc; try { doc = JSON.parse(src === '-' ? readFileSync(0, 'utf8') : readFileSync(src, 'utf8')); } catch (e) { fail(`slate: ${e.message}`); }
+    const problems = [], setups = [];
+    const opts = new Map(optionList().map(o => [o.key, o]));
+    const norm = (s) => JSON.stringify(withOptionDefaults(s));
+    const tested = new Map(Object.values(S.batches).filter(B => B.settings && !B.extra_of).map(B => [norm(B.settings), B.id]));
+    const list = doc.setups ?? [];
+    if (!Array.isArray(list)) fail('setups must be a list');
+    if (list.length > 25) problems.push(`${list.length} setups: at most 25 in a slate (the first 25 checked)`);
+    const seen = new Set();
+    list.slice(0, 25).forEach((x, i) => {
+        const at = `setups[${i}]`, errs = [];
+        if (!x || typeof x.changes !== 'object' || Array.isArray(x.changes) || !Object.keys(x.changes ?? {}).length) { problems.push(`${at}: changes: an object of option path -> value`); return; }
+        if (typeof x.why !== 'string' || !x.why.trim()) errs.push(`${at}: why (one line) is required`);
+        const base = x.base ?? 'incumbent';
+        const baseSettings = base === 'incumbent' ? S.incumbent.settings : S.batches[base]?.settings ?? (base === REF ? S.incumbent.id === REF ? S.incumbent.settings : readJSON(path.join(here, 'batches', 'reference.json'), {}).settings : null);
+        if (!baseSettings) errs.push(`${at}: base ${base}: no such batch`);
+        for (const [p, v] of Object.entries(x.changes)) {
+            const o = opts.get(p);
+            if (!o) { errs.push(`${at}: ${p}: no such option`); continue; }
+            if (o.enum ? !o.enum.includes(v) : o.type === 'boolean' ? typeof v !== 'boolean' : (typeof v !== 'number' || (o.type === 'integer' && !Number.isInteger(v)) || v < o.min || v > o.max))
+                errs.push(`${at}: ${p} = ${JSON.stringify(v)}: must be ${o.enum ? `one of ${o.enum.join(', ')}` : o.type === 'boolean' ? 'true or false' : `${o.type === 'integer' ? 'an integer' : 'a number'} in ${o.min}..${o.max}`}`);
+        }
+        let settings = null;
+        if (!errs.length) {
+            settings = JSON.parse(JSON.stringify(baseSettings));
+            for (const [p, v] of Object.entries(x.changes)) setp(settings, p, v);
+            for (const e of validateBatch({ batch: 'slate-check', settings })) errs.push(`${at}: ${e.replace(/^batch\./, '')}`);
+            if (norm(settings) === norm(baseSettings)) errs.push(`${at}: changes nothing against its base ${base}`);
+            else if (tested.has(norm(settings))) errs.push(`${at}: these settings were already tested as ${tested.get(norm(settings))}`);
+            else if (seen.has(norm(settings))) errs.push(`${at}: the same settings as an earlier setup of this slate`);
+        }
+        if (errs.length) { problems.push(...errs); return; }
+        seen.add(norm(settings));
+        setups.push({ changes: x.changes, base, base_batch: base === 'incumbent' ? S.incumbent.id : base, why: x.why.trim(), settings });
+    });
+    const fulls = [], cancel = [];
+    for (const b of doc.fulls ?? []) {
+        const B = S.batches[b];
+        if (!B || B.extra_of) problems.push(`fulls: ${b}: no such batch`);
+        else if (!screenDone(B)) problems.push(`fulls: ${b}: its screen is not done (${B.status})`);
+        else if (B.full || ['full-queued', 'full-running', 'incumbent', 'not-better', 'was-incumbent'].includes(B.status)) problems.push(`fulls: ${b}: already has a full run (${B.status})`);
+        else fulls.push(b);
+    }
+    for (const b of doc.cancel ?? []) {
+        const B = S.batches[b];
+        if (!B) problems.push(`cancel: ${b}: no such batch`);
+        else if (!['screen-queued', 'full-queued'].includes(B.status)) problems.push(`cancel: ${b}: not queued (${B.status})`);
+        else cancel.push(b);
+    }
+    if (!setups.length && !fulls.length && !cancel.length) return out({ slate: null, accepted: 0, problems: problems.length ? problems : ['nothing to queue'] });
+    mkdirSync(path.join(SLATES, 'pending'), { recursive: true });
+    const used = [...['pending', 'accepted', 'done', 'rejected', ''].flatMap(d => existsSync(path.join(SLATES, d)) ? readdirSync(path.join(SLATES, d)) : []), ...Object.keys(S.slates ?? {}).map(k => `${k}.json`)]
+        .map(n => Number((/^slate-(\d+)\.json$/.exec(n) ?? [])[1] ?? 0));
+    const num = Math.max(L.slates.next ?? 1, ...used.map(x => x + 1));
+    const id = `slate-${String(num).padStart(4, '0')}`;
+    writeAtomic(path.join(SLATES, 'pending', `${id}.json`), JSON.stringify({ slate: id, created: now(), by: 'tester', note: doc.note ?? '', setups, fulls, cancel, problems }, null, 1) + '\n');
+    L.slates.next = num + 1; saveLab(L);
+    out({ slate: id, accepted: setups.length, fulls, cancel, problems });
+};
+
+// ---------------- worktrees: smoke, submit, merge ----------------
+const gitIn = (dir, ...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim();
+const gitTry = (dir, ...a) => { const r = spawnSync('git', a, { cwd: dir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }); return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() }; };
+function worktree() {
+    const wt = path.resolve(need('worktree'));
+    if (!existsSync(path.join(wt, '.git'))) fail(`${wt}: not a git checkout`);
+    const dirty = gitIn(wt, 'status', '--porcelain', '--untracked-files=all', '--', 'src', 'tests/arena/options', 'tests/arena/*.js', 'tests/arena/*.json');
+    return { wt, commit: gitIn(wt, 'rev-parse', 'HEAD'), branch: gitTry(wt, 'rev-parse', '--abbrev-ref', 'HEAD').out, dirty: dirty ? dirty.split('\n') : [] };
+}
+/** Imports the worktree's own suite.js in a child node (its option files, its schema). */
+function wtSuite(wt, js) {
+    const r = spawnSync(NODE, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(path.join(wt, 'tests/arena/suite.js'))}); ${js}`], { cwd: wt, encoding: 'utf8', timeout: 60000 });
+    if (r.status !== 0) fail(`worktree suite.js: ${(r.stderr || '').trim().split('\n').slice(-3).join(' ')}`);
+    return JSON.parse(r.stdout);
+}
+function smokeHost() { const p = WORKERS().workers.find(w => w.primary) ?? { ssh: 'chrisrandall@mbp-boss' }; return p.ssh; }
+function rsh(cmd, { timeout = 120000, input, ok = false } = {}) {
+    const full = `export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; export ARENA_HOME="$HOME/${SMOKE.home.replace(/^~\//, '')}"; export ARENA_HEAP=${SMOKE.heap}; ${cmd}`;
+    const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', smokeHost(), full], { encoding: 'utf8', timeout, input, maxBuffer: 256 * 1024 * 1024 });
+    if (r.status !== 0 && !ok) throw new LabError(`mbp-boss: ${cmd.slice(0, 80)}: ${(r.stderr || '').trim().slice(-400) || r.error || `exit ${r.status}`}`);
+    return (r.stdout || '').trim();
+}
+/** The options a worktree adds against origin/combat-climb (the merge base): [{path, schema, default, origin}] */
+function newOptionsOf(wt, base) {
+    const files = gitIn(wt, 'diff', '--name-status', base, 'HEAD', '--', 'tests/arena/options').split('\n').filter(Boolean).map(l => l.split('\t'));
+    const added = files.filter(f => f[0] === 'A').map(f => path.basename(f[1], '.json'));
+    const all = wtSuite(wt, 'console.log(JSON.stringify(m.loadOptions()))');
+    return { files, added, all, mine: all.options.filter(o => added.includes(o.origin)) };
+}
+const onValue = (o) => o.schema.type === 'boolean' ? true : o.schema.enum ? (o.path.endsWith('.version') ? o.schema.enum.at(-1) : o.schema.enum.find(x => x !== 'off')) : o.default;
+function mergeBase(wt) {
+    if (argv.base && argv.base !== true) { const r = gitTry(wt, 'rev-parse', String(argv.base)); if (!r.ok) fail(`--base ${argv.base}: unknown`); return r.out; } // (tests) checks against another base
+    gitTry(wt, 'fetch', '-q', 'origin', BASE_BRANCH);
+    const r = gitTry(wt, 'merge-base', 'HEAD', `origin/${BASE_BRANCH}`);
+    if (!r.ok) fail(`${wt}: no merge base with origin/${BASE_BRANCH}`);
+    return r.out;
+}
+
+C.smoke = async () => {
+    const { wt, commit, dirty } = worktree();
+    if (dirty.length) fail(`commit first: the smoke tests a commit (uncommitted: ${dirty.slice(0, 5).join(', ')})`);
+    const S = STATE(), L = LAB();
+    const base = mergeBase(wt);
+    let settings, how;
+    if (argv.settings && argv.settings !== true) { const d = readJSON(String(argv.settings), null); if (!d) fail(`--settings ${argv.settings}: not JSON`); settings = d.settings ?? d; how = `--settings ${argv.settings}`; }
+    else {
+        settings = JSON.parse(JSON.stringify(S.incumbent.settings));
+        const n = newOptionsOf(wt, base), on = [];
+        for (const o of n.mine) if (o.default === false || o.default === 'off' || o.default === 'v1') { setp(settings, o.path, onValue(o)); on.push(`${o.path}=${JSON.stringify(onValue(o))}`); }
+        how = on.length ? `the incumbent with the worktree's new pieces on: ${on.join(', ')}` : 'the incumbent (no new piece in the worktree)';
+    }
+    const id = `smoke-${commit.slice(0, 7)}-${Date.now().toString(36)}`;
+    const doc = { batch: id, note: `lab smoke of ${commit.slice(0, 7)}: ${how}`, settings, _meta: { loop: 'lab-smoke', kind: 'test' } };
+    const errs = wtSuite(wt, `console.log(JSON.stringify(m.validateBatch(${JSON.stringify(doc)})))`);
+    if (errs.length) fail(`settings fail the worktree's validateBatch: ${errs.join('; ')}`);
+    const n = Number(argv.fights ?? 10);
+    let ids;
+    if (argv.trials && argv.trials !== true) ids = String(argv.trials).split(',');
+    else { const sl = S.screen_ids ?? []; ids = [...new Set([...Array(Math.min(n, sl.length)).keys()].map(i => sl[Math.floor(i * sl.length / Math.min(n, sl.length))]))]; }
+    const known = new Set(trials().map(t => t.trial_id)); const bad = ids.filter(x => !known.has(x)); if (bad.length) fail(`unknown trials: ${bad.join(', ')}`);
+    const arenas = Math.min(SMOKE.max_arenas, ids.length);
+    // the separate checkout, set up once (README: Smoke tests)
+    const ready = rsh(`cd ${SMOKE.dir} 2>/dev/null && [ -d node_modules ] && [ -f "$ARENA_HOME/server/server.jar" ] && echo ready || echo missing`);
+    if (ready !== 'ready') fail(`~/${SMOKE.dir} is not set up on mbp-boss (checkout + node_modules + $ARENA_HOME/server)`);
+    if (rsh(`[ -f "$ARENA_HOME/loop-bulk.pid" ] && kill -0 $(cat "$ARENA_HOME/loop-bulk.pid") 2>/dev/null && echo busy || echo free`) === 'busy') fail('a smoke is already running on mbp-boss');
+    execFileSync('git', ['push', '-q', '-f', `${smokeHost()}:${SMOKE.dir}`, `${commit}:refs/heads/lab-smoke`], { cwd: wt, stdio: 'pipe' });
+    rsh(`cd ${SMOKE.dir} && git checkout -q -- tests/arena/harness.lock 2>/dev/null; git checkout -q --detach ${commit} && git rev-parse HEAD`);
+    rsh(`cat > ${SMOKE.dir}/tests/arena/batches/${id}.json`, { input: JSON.stringify(doc, null, 1) });
+    const rel = `tests/arena/results/${id}`;
+    const bulk = `${NODE} "$PWD/tests/arena/bulk.js" --batch ${id} --stage screen --only ${ids.map(x => `'${x}'`).join(',')} --workers ${arenas} --first-slot ${SMOKE.first_slot} --time-scale ${SMOKE.time_scale} --seed-set ${SCREEN_SEED_SET} --plan-size ${ids.length} --kind test`;
+    const t0 = Date.now();
+    let timedOut = false, startErr = null;
+    try {
+        rsh(`cd ${SMOKE.dir} && mkdir -p ${rel} && (tests/arena/server.sh status | grep -q '^running' || tests/arena/server.sh start >> ${rel}/smoke.log 2>&1) && ` +
+            `(nohup ${bulk} >> ${rel}/smoke.log 2>&1 & echo $! > "$ARENA_HOME/loop-bulk.pid") && sleep 2 && echo started`, { timeout: 240000 });
+        while (true) {
+            await new Promise(r => setTimeout(r, 15000));
+            const alive = rsh(`[ -f "$ARENA_HOME/loop-bulk.pid" ] && kill -0 $(cat "$ARENA_HOME/loop-bulk.pid") 2>/dev/null && echo yes || echo no`, { ok: true, timeout: 30000 });
+            if (alive === 'no') break;
+            if (Date.now() - t0 > SMOKE.wait_min * 60000) { timedOut = true; break; }
+        }
+    } catch (e) { startErr = e.message; }
+    const get = (cmd) => { try { return rsh(cmd, { ok: true, timeout: 120000 }); } catch { return ''; } };
+    const lines = get(`cat ${SMOKE.dir}/${rel}/trials.jsonl 2>/dev/null`).split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    const bulkLog = get(`cat ${SMOKE.dir}/${rel}/smoke.log 2>/dev/null | tail -200`);
+    const agentErr = get(`cd ${SMOKE.dir}/${rel} && grep -hE "Uncaught|Unhandled|TypeError|ReferenceError|SyntaxError|\\(lab\\) piece |\\(lab\\) [a-z0-9-]+\\.install:" runners/w*/agent.log 2>/dev/null | sort | uniq -c | sort -rn | head -20`);
+    const runnerErr = get(`cd ${SMOKE.dir}/${rel} && grep -hE "did not join|Error:" runners/w*/runner.log 2>/dev/null | sort | uniq -c | sort -rn | head -20`);
+    const pieceLog = get(`cd ${SMOKE.dir}/${rel} && grep -h "(lab) " runners/w*/agent.log 2>/dev/null | sort | uniq -c | head -10`);
+    get(`cd ${SMOKE.dir} && tests/arena/worker-clean.sh`); // this checkout's arenas and its server only
+    const left = get(`pgrep -f "${SMOKE.dir}/tests/arena/(bulk|run).js" | wc -l | tr -d ' '`);
+    const restarts = (bulkLog.match(/runner \d+ exited/g) ?? []).length;
+    const crashLines = agentErr.split('\n').filter(l => /Uncaught|Unhandled|\(lab\) piece/.test(l));
+    const agentLeft = lines.filter(l => l.outcome === 'agent_left').length;
+    const res = {
+        ok: false, commit, batch: id, settings_how: how, planned: ids.length, fights: lines.length,
+        crashes: agentLeft + crashLines.reduce((n, l) => n + Number(l.trim().split(' ')[0] || 1), 0),
+        runner_errors: restarts + (runnerErr ? runnerErr.split('\n').filter(Boolean).length : 0) + (startErr ? 1 : 0) + (timedOut ? 1 : 0),
+        golem_hits: lines.filter(l => l.golem_hits > 0).length, companion_hits: lines.filter(l => l.red_hits_on_companion > 0).length,
+        invalid: lines.filter(l => l.outcome === 'invalid').length, minutes: +((Date.now() - t0) / 60000).toFixed(1), timed_out: timedOut, start_error: startErr,
+        per_fight: lines.map(l => ({ trial_id: l.trial_id, outcome: l.outcome, score: r4(trialScore(l, NS)), kills: `${l.kills}/${l.mobs}`, health_left: l.health_left, duration: l.duration, golem_hits: l.golem_hits, red_hits_on_companion: l.red_hits_on_companion, slot: l.slot })),
+        piece_log: pieceLog ? pieceLog.split('\n') : [], agent_errors: agentErr ? agentErr.split('\n') : [], runner_log_errors: runnerErr ? runnerErr.split('\n') : [],
+        leftover_processes: Number(left) || 0, bulk_log_tail: bulkLog.split('\n').slice(-6),
+    };
+    res.ok = !startErr && !timedOut && res.fights >= ids.length && res.crashes === 0 && res.runner_errors === 0 && res.golem_hits === 0 && res.companion_hits === 0;
+    const pid = gitTry(wt, 'diff', base, 'HEAD').out ? spawnSync('git', ['patch-id', '--stable'], { input: gitIn(wt, 'diff', base, 'HEAD'), encoding: 'utf8' }).stdout.split(' ')[0] : null;
+    L.smokes[commit] = { commit, ok: res.ok, at: now(), batch: id, fights: res.fights, patch_id: pid, worktree: wt }; saveLab(L);
+    out(res);
+};
+
+// what each agent may touch in existing files: pure additions at these registration points (a Tactician), or a version
+// switch (a Designer: removed lines only where an added line in the same hunk calls pick(...))
+const REGISTRATION_POINTS = ['src/agent/fight/pieces/index.js', 'src/agent/combat.js', 'src/agent/reflexes.js', 'src/agent/modes.js', 'src/agent/library/skills.js', 'src/agent/fight/tactics.js', 'src/agent/fight/reflexes.js', 'src/agent/fight/targeting.js'];
+function checks(wt, agent, commit) {
+    const problems = [], notes = [];
+    const base = mergeBase(wt);
+    const files = gitIn(wt, 'diff', '--name-status', '-M', base, 'HEAD').split('\n').filter(Boolean).map(l => { const p = l.split('\t'); return { status: p[0][0], file: p.at(-1), from: p.length > 2 ? p[1] : undefined }; });
+    if (!files.length) problems.push('no changes against origin/combat-climb');
+    // 1. locked files and harness.lock untouched
+    const locked = new Set([...LOCKED.map(f => `tests/arena/${f}`), 'tests/arena/harness.lock']);
+    for (const f of files) if (locked.has(f.file) || (f.from && locked.has(f.from))) problems.push(`${f.file}: a locked file (suite.js LOCKED / harness.lock) changed`);
+    // 2. option files: the new ones valid, none changed or removed
+    const n = newOptionsOf(wt, base);
+    for (const e of n.all.errors) problems.push(`option file: ${e}`);
+    for (const [st, f] of n.files) if (st !== 'A') problems.push(`${f}: an existing option file ${st === 'D' ? 'deleted' : 'changed'}`);
+    if (n.added.length !== 1) problems.push(`one piece per submission: ${n.added.length} new option files (${n.added.join(', ') || 'none'})`);
+    const piece = n.added[0] ?? null;
+    const P = n.all.pieces.find(p => p.piece === piece);
+    if (piece && P && P.by !== agent) problems.push(`options/${piece}.json: by "${P.by}", submitted by ${agent}`);
+    if (piece && P?.example) notes.push(`options/${piece}.json: "example": true (allOptions() leaves it out of the loop's knobs)`);
+    const mine = n.mine;
+    for (const o of mine) if (!(o.default === false || o.default === 'off' || o.default === 'v1' || (o.schema.type === 'integer' || o.schema.type === 'number'))) problems.push(`${o.path}: default ${JSON.stringify(o.default)} is not off / v1`);
+    if (piece && !mine.some(o => o.schema.type === 'boolean' || o.schema.enum)) problems.push(`${piece}: no switch (a boolean or an enum) that turns it on`);
+    if (agent === 'designer' && piece && !mine.some(o => o.path.endsWith('.version'))) problems.push(`${piece}: a Designer's piece is a <tactic>.version option (v2, ...)`);
+    if (agent === 'tactician' && mine.some(o => o.path.endsWith('.version'))) problems.push(`${piece}: versions are the Designer's; a Tactician adds new switches`);
+    if (piece && !existsSync(path.join(wt, 'src/agent/fight/pieces', piece, 'index.js'))) problems.push(`src/agent/fight/pieces/${piece}/index.js is missing (the piece's code; see pieces/index.js for its hooks)`);
+    // 3. existing files: only additions at registration points (tactician) or a version switch (designer)
+    const registration = [];
+    for (const f of files) {
+        if (f.file.startsWith('tests/arena/options/') || locked.has(f.file)) continue; // (reported above)
+        const inPiece = piece && f.file.startsWith(`src/agent/fight/pieces/${piece}/`);
+        if (f.status === 'A' && inPiece) continue;
+        if (f.status === 'A') { problems.push(`${f.file}: a new file outside src/agent/fight/pieces/${piece ?? '<piece>'}/`); continue; }
+        if (f.status === 'D') { problems.push(`${f.file}: deleted`); continue; }
+        if (f.status === 'R') { problems.push(`${f.file}: renamed from ${f.from}`); continue; }
+        if (!REGISTRATION_POINTS.includes(f.file)) { problems.push(`${f.file}: an existing file changed (only additions at: ${REGISTRATION_POINTS.join(', ')})`); continue; }
+        const d = gitIn(wt, 'diff', '-U0', base, 'HEAD', '--', f.file);
+        const hunks = d.split(/\n(?=@@)/).filter(h => h.startsWith('@@'));
+        let added = 0, removed = 0, bad = 0;
+        for (const h of hunks) {
+            const ls = h.split('\n').slice(1), minus = ls.filter(l => l.startsWith('-')), plus = ls.filter(l => l.startsWith('+'));
+            added += plus.length; removed += minus.length;
+            if (minus.length && !(agent === 'designer' && plus.some(l => /\bpick\(/.test(l)))) bad++;
+        }
+        registration.push({ file: f.file, added, removed });
+        if (bad) problems.push(`${f.file}: ${bad} hunk(s) change or remove existing lines (${agent === 'designer' ? 'only a version switch, pick(...), may replace a line' : 'only pure additions'})`);
+    }
+    // 4. a passing smoke on this exact commit (or, after a rebase, on the same patch)
+    const L = LAB(), diff = gitIn(wt, 'diff', base, 'HEAD');
+    const pid = diff ? spawnSync('git', ['patch-id', '--stable'], { input: diff, encoding: 'utf8' }).stdout.split(' ')[0] : null;
+    const sm = L.smokes[commit] ?? Object.values(L.smokes).find(s => s.ok && pid && s.patch_id === pid);
+    if (!sm) problems.push(`no smoke of ${commit.slice(0, 7)}: run lab.js smoke --worktree ${wt}`);
+    else if (!sm.ok) problems.push(`the smoke of ${commit.slice(0, 7)} failed (${sm.batch})`);
+    else if (sm.commit !== commit) notes.push(`smoke ${sm.batch} ran ${sm.commit.slice(0, 7)}, the same patch before the rebase`);
+    return { problems, notes, piece, base, files, registration, options: mine.map(o => o.path), diff, diff_stat: gitIn(wt, 'diff', '--stat', base, 'HEAD') };
+}
+
+C.submit = () => {
+    const { wt, commit, branch, dirty } = worktree(), agent = need('agent'), summary = need('summary');
+    if (!IDEAS.includes(agent)) fail('--agent: tactician or designer');
+    const c = checks(wt, agent, commit);
+    if (dirty.length) c.problems.push(`uncommitted changes: ${dirty.slice(0, 5).join(', ')}`);
+    const L = LAB();
+    if (c.piece && L.pieces[c.piece] && ['merged'].includes(L.pieces[c.piece].status)) c.problems.push(`${c.piece}: already merged`);
+    const ok = !c.problems.length;
+    if (ok) { L.pieces[c.piece] = { piece: c.piece, agent, status: 'submitted', commit, branch, worktree: wt, summary, options: c.options, submitted: now() }; saveLab(L); }
+    out({ ok, problems: c.problems, notes: c.notes, piece: c.piece, agent, commit, base: c.base, files: c.files.map(f => `${f.status} ${f.file}`), registration_changes: c.registration,
+        diff_stat: c.diff_stat, diff: c.diff.length > 60000 ? c.diff.slice(0, 60000) + '\n... (diff cut at 60000 characters)' : c.diff, options: c.options, recorded: ok ? 'submitted' : null });
+};
+
+C.merge = () => {
+    const { wt, dirty } = worktree(), agent = need('agent'), dry = !!argv.dry;
+    if (dirty.length) fail(`uncommitted changes in ${wt}`);
+    const L = LAB();
+    const p = Object.values(L.pieces).find(x => x.agent === agent && x.status === 'submitted');
+    if (!p) fail(`${agent} has no submitted piece`);
+    gitIn(wt, 'fetch', '-q', 'origin', BASE_BRANCH);
+    const rb = gitTry(wt, 'rebase', '-q', `origin/${BASE_BRANCH}`);
+    if (!rb.ok) { gitTry(wt, 'rebase', '--abort'); fail(`rebase onto origin/${BASE_BRANCH} failed: ${rb.err.slice(0, 300)}`); }
+    const commit = gitIn(wt, 'rev-parse', 'HEAD');
+    const c = checks(wt, agent, commit);
+    if (c.piece !== p.piece) c.problems.push(`the worktree's piece is ${c.piece}, the submitted one ${p.piece}`);
+    if (c.problems.length) return out({ ok: false, merged: false, problems: c.problems, commit });
+    if (dry) return out({ ok: true, merged: false, dry: true, piece: p.piece, commit, would_push: `${commit.slice(0, 7)} -> origin ${BASE_BRANCH}`, notes: c.notes });
+    const push = gitTry(wt, 'push', 'origin', `HEAD:refs/heads/${BASE_BRANCH}`);
+    if (!push.ok) fail(`push to origin ${BASE_BRANCH} failed: ${push.err.slice(0, 300)}`);
+    L.pieces[p.piece] = { ...p, status: 'merged', merged: now(), commit };
+    saveLab(L);
+    event({ event: 'piece-merged', piece: p.piece, agent, options: c.options, commit });
+    out({ ok: true, merged: true, piece: p.piece, commit, options: c.options, notes: c.notes });
+};
+
+C.reject = () => {
+    const agent = need('agent'), reason = need('reason'), L = LAB();
+    const p = Object.values(L.pieces).find(x => x.agent === agent && x.status === 'submitted');
+    if (!p) fail(`${agent} has no submitted piece`);
+    L.pieces[p.piece] = { ...p, status: 'rejected', rejected: now(), reason }; saveLab(L);
+    event({ event: 'piece-rejected', piece: p.piece, agent, reason });
+    out({ ok: true, piece: p.piece, status: 'rejected' });
+};
+
+C.decline = () => {
+    const agent = need('agent'), reason = need('reason');
+    if (!IDEAS.includes(agent)) fail('--agent: tactician or designer');
+    const L = LAB(); (L.declines ??= []).push({ agent, reason, at: now() }); saveLab(L);
+    event({ event: 'piece-declined', agent, reason });
+    out({ ok: true, agent, declined: reason });
+};
+
+C.health = () => {
+    const S = STATE(), W = WORKERS(), problems = [], details = {};
+    // workers: reachable, the loop's own gate view
+    const lw = loopWorkers();
+    details.workers = W.workers.filter(w => !w.disabled).map(w => {
+        const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', w.ssh, 'echo up'], { encoding: 'utf8', timeout: 20000 });
+        const g = lw.workers.find(x => x.name === w.name);
+        return { name: w.name, reachable: (r.stdout || '').trim() === 'up', loop_gate: g?.open ?? null, why: g?.why ?? null, window: w.window ?? null };
+    });
+    details.loop_view_at = lw.at;
+    for (const w of details.workers) if (!w.reachable && w.loop_gate) problems.push(`${w.name}: unreachable but the loop counts it open`);
+    if (!details.workers.find(w => w.name === PRIMARY_NAME)?.reachable) problems.push(`${PRIMARY_NAME} (the primary) unreachable`);
+    // rate
+    details.rate_last_hour = S.rate_last_hour ?? null;
+    if (!S.stopped && (S.rate_last_hour ?? 0) < 100) problems.push(`fight rate ${S.rate_last_hour}/h in the last hour`);
+    // per worker: the last 500 lines of the newest batches
+    const bs = Object.values(S.batches).sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
+    const per = {}, names = W.workers.filter(w => !w.disabled).map(w => w.name);
+    for (const B of bs.slice(0, 80)) { // newest batches first ("at" is the bots' scaled clock: order by batch, then line)
+        const ls = readLines(trialsFile(B.id)).reverse();
+        for (const l of ls) { const w = workerOf(l); (per[w] ??= []); if (per[w].length < 500) per[w].push(l); }
+        if (names.every(n => (per[n]?.length ?? 0) >= 500)) break;
+    }
+    details.per_worker = {};
+    for (const [w, ls] of Object.entries(per)) {
+        const n = ls.length, c = (f) => ls.filter(f).length;
+        const cfg = W.workers.find(x => x.name === w), want = cfg?.time_scale ?? W.time_scale;
+        const scales = [...new Set(ls.slice(0, 100).map(l => l.time_scale))];
+        const d = { lines: n, newest: ls[0]?.at, invalid: r4(c(l => l.outcome === 'invalid') / n), agent_left: r4(c(l => l.outcome === 'agent_left') / n), timeout: r4(c(l => l.outcome === 'timeout') / n),
+            time_scale_seen: scales, time_scale_config: want };
+        details.per_worker[w] = d;
+        if (d.invalid > 0.05) problems.push(`${w}: ${(d.invalid * 100).toFixed(1)}% invalid fights (last ${n})`);
+        if (d.agent_left > 0.02) problems.push(`${w}: ${(d.agent_left * 100).toFixed(1)}% agent_left (RED dropped out; last ${n})`);
+        if (scales.some(s => s !== want)) problems.push(`${w}: time_scale ${scales.join('/')} in its newest fights, workers.json says ${want}`);
+    }
+    // machine offsets: the incumbent's screen + extras, per worker, on the trials every worker ran
+    const inc = S.incumbent.screen_batch, ls = linesOf(S, inc), byW = {};
+    for (const l of ls) { const s = trialScore(l, NS); if (s === null) continue; ((byW[workerOf(l)] ??= {})[lineKey(l)] ??= []).push(s); }
+    const ws = Object.keys(byW);
+    const common = ws.length ? Object.keys(byW[ws[0]]).filter(k => ws.every(w => byW[w][k])) : [];
+    const mean = (w) => common.length ? common.reduce((a, k) => a + byW[w][k].reduce((x, y) => x + y, 0) / byW[w][k].length, 0) / common.length : null;
+    details.machine_offsets = { batch: inc, extras: S.batches[inc]?.extras ?? [], common_fights: common.length, mean: Object.fromEntries(ws.map(w => [w, r4(mean(w))])) };
+    for (let i = 0; i < ws.length; i++) for (let j = i + 1; j < ws.length; j++) { const d = Math.abs(mean(ws[i]) - mean(ws[j])); if (common.length >= 10 && d > 0.05) problems.push(`machine offset: ${ws[i]} vs ${ws[j]} ${d.toFixed(3)} apart on ${common.length} shared fights of ${inc}`); }
+    // stalled chunks
+    details.stalled = [];
+    for (const B of Object.values(S.batches)) for (const [stage, st] of Object.entries(B.stages)) for (const c of st.chunks)
+        if (c.state === 'running' && Date.now() - Date.parse(c.started) > 30 * 60000) details.stalled.push({ batch: B.id, stage, chunk: c.n, worker: c.worker, minutes: Math.round((Date.now() - Date.parse(c.started)) / 60000) });
+    for (const s of details.stalled) problems.push(`stalled: ${s.batch} ${s.stage} chunk ${s.chunk} on ${s.worker}, ${s.minutes} min`);
+    // the loop process
+    const lc = spawnSync('launchctl', ['list'], { encoding: 'utf8' }).stdout?.split('\n').find(l => /com\.red\.arena-loop$/.test(l)) ?? '';
+    const pid = lc.split('\t')[0];
+    details.loop = { launchd: lc || null, pid: pid && pid !== '-' ? Number(pid) : null, stop_file: existsSync(STOP_FILE), stopped: S.stopped ?? null, last_log: lw.at };
+    if (!details.loop.pid && !existsSync(STOP_FILE)) problems.push('the loop is not running (and no stop file)');
+    const lastAt = logTime(lw.at);
+    if (details.loop.pid && lastAt && Date.now() - lastAt > 10 * 60000) problems.push(`the loop's log is quiet since ${lw.at}`);
+    // loop.log errors
+    const tail = tailFile(LOOP_LOG, 300000).split('\n');
+    details.log_errors = tail.filter(l => /tick error|error:|start failed|not used|failed|stopping:/i.test(l)).slice(-10).map(l => l.slice(0, 300));
+    const recentErr = details.log_errors.filter(l => { const t = logTime(l); return t && Date.now() - t < 3600000; });
+    if (recentErr.length) problems.push(`${recentErr.length} error line(s) in the loop's log in the last hour`);
+    out({ ok: !problems.length, problems, details });
+};
+
+C.pause = () => {
+    const reason = need('reason');
+    mkdirSync(LOOP, { recursive: true });
+    writeFileSync(STOP_FILE, `${now()} lab pause: ${reason}\n`);
+    event({ event: 'lab-paused', reason });
+    out({ ok: true, paused: true, stop_file: STOP_FILE, note: 'the loop halts at its next poll (30 s) and cleans every worker' });
+};
+C.resume = () => {
+    if (existsSync(STOP_FILE)) unlinkSync(STOP_FILE);
+    event({ event: 'lab-resumed' });
+    const r = spawnSync('launchctl', ['kickstart', `gui/${process.getuid()}/com.red.arena-loop`], { encoding: 'utf8' });
+    out({ ok: r.status === 0, resumed: true, kickstart: (r.stderr || r.stdout || '').trim() || 'ok' });
+};
+
+C['wake-plan'] = () => {
+    const L = LAB(), ev = readLines(EVENTS), t = (x) => x ? Date.parse(x) : 0;
+    const S = existsSync(STATE_FILE) ? STATE() : null;
+    const wk = (a) => t(L.wakes[a]?.at);
+    const reasons = [];
+    // ideas (Tactician + Designer, together)
+    const ideasAt = Math.max(wk('tactician'), wk('designer'));
+    const lastSlate = [...ev].reverse().find(e => e.event === 'slate-done');
+    const slatesSince = ev.filter(e => e.event === 'slate-done' && t(e.at) > ideasAt).length;
+    const theirs = Object.values(L.pieces).filter(p => IDEAS.includes(p.agent));
+    const untried = S ? theirs.filter(p => p.status === 'merged' && !pieceTried(S, L, p.piece)).map(p => p.piece) : [];
+    const waiting = theirs.filter(p => p.status === 'submitted').map(p => p.piece);
+    const ideas = !!lastSlate && t(lastSlate.at) > ideasAt && slatesSince >= 10 && !untried.length && !waiting.length;
+    reasons.push(`ideas: ${ideas ? 'wake' : 'no'} (${slatesSince} slate-done since their last wake, need 10${untried.length ? `; untried merged: ${untried.join(', ')}` : ''}${waiting.length ? `; awaiting review: ${waiting.join(', ')}` : ''})`);
+    // tester
+    const testerAt = wk('tester');
+    const newer = ev.filter(e => ['slate-done', 'full-done'].includes(e.event) && t(e.at) > testerAt);
+    let tester = false;
+    if (newer.length && !ideas) {
+        const ideasWokenSince = ideasAt > testerAt; // the ideas were woken for this round
+        const answered = (a) => theirs.some(p => p.agent === a && t(p.submitted) > wk(a)) || theirs.some(p => p.agent === a && t(p.merged) > wk(a)) || (L.declines ?? []).some(d => d.agent === a && t(d.at) > wk(a));
+        const both = IDEAS.every(answered), late = Date.now() - ideasAt > 90 * 60000;
+        tester = !ideasWokenSince || both || late;
+        reasons.push(`tester: ${tester ? 'wake' : 'no'} (${newer.length} slate/full-done since his last wake; ${!ideasWokenSince ? 'ideas not woken for it' : both ? 'both idea agents answered' : late ? '90 min since the ideas woke' : 'waiting for the idea agents (up to 90 min)'})`);
+    } else reasons.push(`tester: no (${newer.length ? 'the idea agents wake first' : 'no slate-done / full-done since his last wake'})`);
+    // lab manager
+    const lmAt = wk('lab-manager');
+    const fulls = ev.filter(e => e.event === 'full-done' && t(e.at) > lmAt).length;
+    const lab_manager = fulls > 0;
+    reasons.push(`lab_manager: ${lab_manager ? 'wake' : 'no'} (${fulls} full-done since its last wake)`);
+    out({ tester, ideas, lab_manager, reason: reasons.join('; '), last_wakes: Object.fromEntries(AGENTS.map(a => [a, L.wakes[a]?.at ?? null])), events: ev.length });
+};
+
+C['mark-woken'] = () => {
+    const agent = need('agent');
+    if (!AGENTS.includes(agent)) fail(`--agent: ${AGENTS.join(', ')}`);
+    const L = LAB(), ev = readLines(EVENTS);
+    const want = agent === 'tester' ? ['slate-done', 'full-done'] : agent === 'lab-manager' ? ['full-done'] : ['slate-done'];
+    const e = [...ev].reverse().find(x => want.includes(x.event));
+    L.wakes[agent] = { at: now(), event: e ? { event: e.event, at: e.at, slate: e.slate, batch: e.batch } : null };
+    saveLab(L);
+    out({ ok: true, agent, woken: L.wakes[agent] });
+};
+
+C.events = () => {
+    const since = Number(argv.since ?? 0);
+    if (!existsSync(EVENTS)) return out({ events: [], offset: 0 });
+    const size = statSync(EVENTS).size, start = Math.min(since, size);
+    const fd = openSync(EVENTS, 'r'), buf = Buffer.alloc(size - start); readSync(fd, buf, 0, buf.length, start); closeSync(fd);
+    const end = buf.lastIndexOf(0x0a) + 1; // only whole lines
+    const events = buf.subarray(0, end).toString('utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    out({ events, offset: start + end });
+};
+
+// ---------------- main ----------------
+const cmd = argv._[0];
+try {
+    if (!C[cmd]) fail(`usage: lab.js ${Object.keys(C).join(' | ')} [--flags]`);
+    await C[cmd]();
+} catch (e) {
+    process.stdout.write(JSON.stringify({ error: e instanceof LabError ? e.message : `${e.message}` }) + '\n');
+    process.exit(1);
+}
