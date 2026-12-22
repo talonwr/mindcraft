@@ -16,7 +16,7 @@ rl.on('line', (line) => {
             if (m.cmd === 'start') { await rec.start(work_dir, JSON.parse(optsJson)); reply({ n: m.n, opened_at: rec.opened_at }); }
             else if (m.cmd === 'title') { await rec.title(m.arg); reply({ n: m.n }); }
             else if (m.cmd === 'stats') { await rec.stats(m.arg); reply({ n: m.n }); }
-            else if (m.cmd === 'stop') { const raw = await rec.stop(); reply({ n: m.n, raw }); setTimeout(() => process.exit(0), 200); }
+            else if (m.cmd === 'stop') { const raw = await rec.stop(); reply({ n: m.n, raw, lead_ms: rec.lead_ms }); setTimeout(() => process.exit(0), 200); }
         } catch (err) { reply({ n: m.n, error: err.message }); }
     });
 });

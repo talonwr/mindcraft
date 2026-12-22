@@ -370,14 +370,15 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
         await recorder.stats(`${outcome === 'died' ? 'RED DIED' : outcome === 'cleared' ? 'CLEARED' : 'TIME UP'} at ${time}s   health ${result.health_left}/20   kills ${result.kills}/${total}   damage taken ${result.damage_taken}`);
         await sleep(2500);
         const raw = await recorder.stop();
+        const lead = recorder.lead_ms ?? 0; // (lab replay) where the raw video really begins (recorder.js)
         const label = argv['video-label'] ? `_${argv['video-label']}` : '';
         const file = path.join(CONFIG.videos_dir, `red_${scenario_name}_${env_name === 'open' ? '' : env_name + '_'}${tier_name}${label}.mp4`);
         try {
-            const from = Math.max(0, fight_start_ms - 1500);
+            const from = Math.max(0, fight_start_ms - lead - 1500);
             // from 1.5 s before the mobs, to 2.5 s after the end (the result card). (lab replay) recorder.now() is on the
             // real clock, so under a time scale the cut is the recording's own length of the fight, not its game length
-            const { speed } = toMp4(raw, file, from, (fight_start_ms - from) + (fight_end_ms - fight_start_ms) + 2500, 58);
-            result.video = { file, speed, from_ms: from, map: video_map };
+            const { speed } = toMp4(raw, file, from, (fight_start_ms - lead - from) + (fight_end_ms - fight_start_ms) + 2500, 58);
+            result.video = { file, speed, from_ms: from, lead_ms: lead, map: video_map.map(([t, ms]) => [t, ms - lead]) };
         } catch (err) { result.video = { error: err.message }; }
     }
     await run(`kill @e[type=!player,${box}]`);

@@ -58,9 +58,15 @@ export class PageRecorder {
     async stop() {
         await sleep(500);
         const video = this.page.video();
+        const closing_at = this.now();
         await this.context.close();
         const raw = await video.path();
         await this.browser.close();
+        // (lab replay) the video's first frame comes some time after now()'s zero: its end is the close, so the
+        // lead = our length - its length. Raw video time = now() - lead_ms (0 when the length is not known)
+        const probe = spawnSync(CONFIG.ffmpeg.replace(/ffmpeg$/, 'ffprobe'), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', raw], { encoding: 'utf8' });
+        const d = Number((probe.stdout ?? '').trim());
+        this.lead_ms = Number.isFinite(d) && d > 0 ? Math.max(0, Math.round(closing_at - d * 1000)) : 0;
         return raw;
     }
 }
@@ -100,9 +106,10 @@ export class Recorder {
     async title(text) { if (this.local) return this.local.title(text); await this.ask('title', text).catch(() => {}); }
     async stats(text) { if (this.local) return this.local.stats(text); await this.ask('stats', text).catch(() => {}); }
     async stop() {
-        if (this.local) return this.local.stop();
+        if (this.local) { const raw = await this.local.stop(); this.lead_ms = this.local.lead_ms; return raw; }
         const r = await this.ask('stop', null, 60000);
         this.child.stdin.end();
+        this.lead_ms = r.lead_ms ?? 0;
         return r.raw;
     }
 }
