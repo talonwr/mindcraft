@@ -626,6 +626,35 @@ C.events = () => {
     out({ events, offset: start + end });
 };
 
+// ---------------- (lab replay) a batch's fights, and replaying one (replay.js) ----------------
+//   fights --batch B [--trial T] [--worst 20]    that batch's fights from trials.jsonl (+ its extras), the worst first
+//   replay --batch B --trial T [--repeat r] [--seed S] [--vs B2] [--time-scale N]   one fight again on mbp-boss, with a
+//          timeline, a text summary, still frames and the video (results/replays/<id>/)
+C.fights = () => {
+    const b = need('batch'), S = readJSON(STATE_FILE, null);
+    const ls = (S?.batches?.[b] ? linesOf(S, b) : readLines(trialsFile(b))).filter(l => argv.trial === undefined || argv.trial === true || l.trial_id === String(argv.trial));
+    if (!ls.length) fail(`no fights for ${b}${argv.trial ? ` / ${argv.trial}` : ''} (results/${b}/trials.jsonl)`);
+    const n = Number(argv.worst ?? 20);
+    const fights = ls.map(l => ({ score: r4(trialScore(l, NS)), trial_id: l.trial_id, repeat: l.repeat, seed: l.seed, outcome: l.outcome, kills: `${l.kills}/${l.mobs}`,
+        health_left: l.health_left, lowest_health: l.lowest_health, duration: l.duration, damage_taken: l.damage_taken, damage_blocked: l.damage_blocked, death_cause: l.death_cause,
+        hits_taken_by: l.hits_taken_by, hits_landed: l.hits_landed, golem_hits: l.golem_hits, companion: l.companion, companion_survived: l.companion_survived,
+        red_hits_on_companion: l.red_hits_on_companion, worker: workerOf(l), batch: l.batch, time_scale: l.time_scale }))
+        .sort((x, y) => (x.score ?? -1) - (y.score ?? -1) || String(x.trial_id).localeCompare(String(y.trial_id)));
+    const outcomes = {}; for (const f of fights) outcomes[f.outcome] = (outcomes[f.outcome] ?? 0) + 1;
+    out({ batch: b, fights_total: fights.length, outcomes, mean_score: r4(fights.reduce((a, f) => a + (f.score ?? 0), 0) / fights.length), shown: Math.min(n, fights.length),
+        fights: fights.slice(0, n), replay_with: `lab.js replay --batch ${b} --trial '<trial_id>' --repeat <repeat>` });
+};
+
+C.replay = () => {
+    const args = [path.join(here, 'replay.js'), '--trial', need('trial')];
+    for (const k of ['batch', 'settings', 'repeat', 'seed', 'seed-set', 'vs', 'time-scale', 'commit']) if (argv[k] !== undefined && argv[k] !== true) args.push(`--${k}`, String(argv[k]));
+    if (!argv.batch && !argv.settings) fail('--batch or --settings');
+    const r = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 20 * 60000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LAB_RESULTS: RES } });
+    let res; try { res = JSON.parse((r.stdout || '').trim().split('\n').at(-1)); } catch { fail(`replay.js: ${(r.stderr || r.stdout || '').trim().slice(-400) || `exit ${r.status}`}`); }
+    if (res.error) fail(res.error);
+    out(res);
+};
+
 // ---------------- main ----------------
 const cmd = argv._[0];
 try {

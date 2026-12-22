@@ -72,7 +72,9 @@ export class Agent {
         this.bot = initBot(this.name);
         watchAggro(this.bot);
         installReflexes(this.bot);
-        
+        // (arena) a fight timeline, only when the runner asks for one (tests/arena/run.js --timeline): read-only
+        if (process.env.RED_TIMELINE_LOG) import('./timeline.js').then(m => m.installTimeline(this.bot, this)).catch(err => console.error(`timeline: ${err.message}`));
+
         // Connection Handler
         const onDisconnect = (event, reason) => {
             if (this._disconnectHandled) return;

@@ -8,6 +8,8 @@ import path from 'path';
 import { CONFIG } from './config.js';
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+// (lab replay) the recording runs on the real clock: under a time scale (timescale.mjs) Date.now is the game's
+const realNow = () => (globalThis.__redClock?.realNow ?? Date.now)();
 export const SIZE = { width: 1280, height: 720 };
 
 export class Recorder {
@@ -20,7 +22,7 @@ export class Recorder {
         this.browser = await chromium.launch({ headless: true, args: ['--use-angle=metal', '--ignore-gpu-blocklist', '--enable-webgl'] });
         this.context = await this.browser.newContext({ viewport: SIZE, recordVideo: { dir: this.dir, size: SIZE } });
         this.page = await this.context.newPage();
-        this.opened_at = Date.now();
+        this.opened_at = realNow();
         await this.page.goto(`http://127.0.0.1:${CONFIG.viewer_port}/`);
         await this.page.waitForSelector('canvas', { timeout: 20000 });
         await this.page.evaluate(() => {
@@ -37,9 +39,9 @@ export class Recorder {
         });
     }
 
-    /** Milliseconds since the recording began: where in the raw video something happened. */
+    /** Milliseconds since the recording began (real time): where in the raw video something happened. */
     now() {
-        return Date.now() - this.opened_at;
+        return realNow() - this.opened_at;
     }
 
     async title(text) {

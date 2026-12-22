@@ -44,6 +44,7 @@ const argv = yargs(hideBin(process.argv))
     .option('note', { type: 'string', describe: 'plain-English line for meta.json: what this batch tests (shown on the dashboard)' })
     .option('plan', { type: 'string', describe: '(climb) a plan file from bulk.js: [{trial_id, scenario, tier, env, blocks, companion, seed, repeat}]; results as trials.jsonl lines' })
     .option('batch', { type: 'string', describe: '(climb) the batch name written into each trial line' })
+    .option('timeline', { type: 'string', describe: '(lab replay) append a fight timeline (JSON lines: RED every 0.5 s of game time, mobs within 24, hits, kills, tactics) to this file; off by default' })
     .strict().parse();
 
 // (phase 2b) the runner's waits (reset, kit, death message, the 250 ms poll) are on the real clock under a time
@@ -156,6 +157,11 @@ function swingStats(t0, t1) {
     return { swings: lines.length, mean_turn_deg: n ? Math.round(sum / n * 180 / Math.PI) : null };
 }
 const observer = new Observer();
+// (lab replay) --timeline: RED's process writes its side (src/agent/timeline.js) to RED_TIMELINE_LOG; each fight's
+// lines are cut out of it by the server's world age and written, arena-relative, to the --timeline file
+const TIMELINE_RAW = argv.timeline ? path.join(out_dir, 'red-timeline.raw.jsonl') : null;
+if (TIMELINE_RAW) { process.env.RED_TIMELINE_LOG = TIMELINE_RAW; writeFileSync(TIMELINE_RAW, ''); }
+const realNow = () => (globalThis.__redClock?.realNow ?? Date.now)();
 let stopping = false;
 async function shutdown(code) {
     if (stopping) return;
@@ -178,6 +184,33 @@ await run(`forceload add ${CX - H - 2} ${CZ - H - 2} ${CX + H + 2} ${CZ + H + 2}
 console.log(`Starting ${R} (mock model, live modes) and ${CONFIG.cam_name}...`);
 // (phase 2b) a start that fails stops what it started (it used to leave main.js holding the MindServer port)
 try { await agent.start(); await observer.start(); } catch (err) { console.error(err); await shutdown(1); }
+let obs_age = null; // (lab replay) the world age the watcher last heard, and when
+if (TIMELINE_RAW) observer.bot._client.on('update_time', (p) => { const a = Number(p.age ?? p.worldAge); if (Number.isFinite(a)) obs_age = { age: a, at: Date.now() }; });
+const ageNow = () => obs_age ? obs_age.age + (Date.now() - obs_age.at) / 50 : null;
+const rawSize = () => { try { return readFileSync(TIMELINE_RAW).length; } catch { return 0; } };
+/** (lab replay) RED's latest sample in the raw timeline, read from `from` (bytes) on: for the video's caption. */
+function lastRedSample(from) {
+    try { const b = readFileSync(TIMELINE_RAW); const ls = b.subarray(Math.max(from, b.length - 4000)).toString('utf8').split('\n').reverse();
+        for (const l of ls) { if (!l.startsWith('{"age"')) continue; try { const o = JSON.parse(l); if (o.k === 's') return o; } catch { /* a part line */ } } } catch { /* */ }
+    return null;
+}
+/** (lab replay) One fight's timeline: RED's raw lines between two byte offsets, times from the fight's start (s, game),
+ * positions from the arena's centre. */
+function fightTimeline(from, to, age0, head, tail) {
+    const raw = readFileSync(TIMELINE_RAW).subarray(from, to).toString('utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    const t0 = raw.find(l => l.age !== null)?.t ?? null; // with no world age heard, from the first line
+    const rel = (l) => l.age !== null && age0 !== null ? round1((l.age - age0) / 20) : round1((l.t - (t0 ?? l.t)) / 1000);
+    const P = (p) => [round1(p[0] - CX), round1(p[1] - Y), round1(p[2] - CZ)];
+    const out = [JSON.stringify(head)];
+    for (const l of raw) {
+        const { age, t, k, ...rest } = l, tt = rel(l);
+        if (tt < -1) continue;
+        if (k === 's') out.push(JSON.stringify({ k, t: tt, ...rest, p: P(rest.p), mobs: rest.mobs.map(m => [m[0], m[1], ...P(m.slice(2, 5)), m[5], m[6]]) }));
+        else out.push(JSON.stringify({ k, t: tt, ...rest, ...(rest.at ? { at: P(rest.at) } : {}) }));
+    }
+    out.push(JSON.stringify(tail));
+    return out;
+}
 const companion = PLAN?.some(p => p.companion !== 'none') ? new Companion({ host: CONFIG.host, port: CONFIG.port, username: C }) : null;
 if (companion) { try { await companion.start(); } catch (err) { console.error(err); await shutdown(1); } observer.companion = C; }
 const parkCompanion = async () => { if (!companion) return; companion.end(); await run(`gamemode spectator ${C}`); await run(`tp ${C} ${LOBBY[0]} ${LOBBY[1] + 30} ${LOBBY[2]}`); };
@@ -221,6 +254,7 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
     const terrain = await buildArena(env_name, rng(trial ? `${env_name}:${seed}` : `${env_name}:${repeat}`));
     await run(`tp ${CONFIG.cam_name} ${CX} ${Y + 22} ${CZ}`);
     let recorder = null, cam_timer = null;
+    const video_map = []; // (lab replay) [game s since the fight's start, ms into the raw recording]
     if (record) {
         if (!viewer_started) { await observer.startViewer(); viewer_started = true; }
         recorder = new Recorder();
@@ -270,6 +304,7 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
     observer.begin();
     const t0 = Date.now();
     const fight_start_ms = recorder?.now();
+    const tl_from = TIMELINE_RAW ? rawSize() : 0, age0 = TIMELINE_RAW ? ageNow() : null;
 
     let outcome = 'timeout', health = 20, min_health = 20, left = total, deaths = 0, kills = 0;
     while (true) {
@@ -283,7 +318,10 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
         if (h !== null) { health = h; min_health = Math.min(min_health, h); }
         if (recorder) {
             kills = await score('ar_kills');
-            await recorder.stats(`t ${elapsed.toFixed(0).padStart(3)}s   RED health ${health.toFixed(1).padStart(4)}/20   mobs left ${left}/${total}   kills ${kills}`);
+            const red = TIMELINE_RAW ? lastRedSample(tl_from) : null; // (lab replay) what he is doing, in the caption
+            const doing = red ? `\n${(red.do ?? []).join(' ') || '-'}` : '';
+            await recorder.stats(`t ${elapsed.toFixed(0).padStart(3)}s   RED health ${health.toFixed(1).padStart(4)}/20   mobs left ${left}/${total}   kills ${kills}${doing}`);
+            video_map.push([round1(elapsed), recorder.now()]);
         }
         if (left === 0) {
             // cleared only with the kills to show for it, or the mobs seen going one by one: never all at once
@@ -296,7 +334,9 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
         if (!agent.inGame()) { outcome = 'agent_left'; break; }
     }
     const time = round1((Date.now() - t0) / 1000);
+    const fight_end_ms = recorder?.now();
     await sleep(outcome === 'died' ? 1500 : 300); // the death message arrives
+    const tl_to = TIMELINE_RAW ? rawSize() : 0;
     const watched = observer.end();
     let comp = null;
     if (level !== 'none' && companion) {
@@ -332,12 +372,25 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
         const file = path.join(CONFIG.videos_dir, `red_${scenario_name}_${env_name === 'open' ? '' : env_name + '_'}${tier_name}${label}.mp4`);
         try {
             const from = Math.max(0, fight_start_ms - 1500);
-            // from 1.5 s before the mobs, to 2.5 s after the end (the result card)
-            const { speed } = toMp4(raw, file, from, (fight_start_ms - from) + time * 1000 + 2500, 58);
-            result.video = { file, speed };
+            // from 1.5 s before the mobs, to 2.5 s after the end (the result card). (lab replay) recorder.now() is on the
+            // real clock, so under a time scale the cut is the recording's own length of the fight, not its game length
+            const { speed } = toMp4(raw, file, from, (fight_start_ms - from) + (fight_end_ms - fight_start_ms) + 2500, 58);
+            result.video = { file, speed, from_ms: from, map: video_map };
         } catch (err) { result.video = { error: err.message }; }
     }
     await run(`kill @e[type=!player,${box}]`);
+    let extra = {}; // (lab replay) only with --timeline / --record: a plain run's lines are as before
+    if (TIMELINE_RAW) {
+        const head = { k: 'fight', trial_id: trial?.trial_id ?? null, batch: argv.batch ?? null, scenario: scenario_name, tier: tier_name, env: env_name, blocks: trial?.blocks ?? null,
+            companion: level, seed, repeat, time_scale: TIME_SCALE, slot: SLOT, centre: [CX, Y, CZ], mobs: mobs.map(m => m.type), golem: !!scenario.golem, kit: kit.map(([item, n]) => `${item} x${n}`), commit: COMMIT };
+        const tail = { k: 'end', t: time, outcome: result.outcome, health_left: result.health_left, kills: result.kills, mobs: total, mobs_left: result.mobs_left,
+            damage_taken: result.damage_taken, damage_blocked: result.damage_blocked, hits_taken_by: result.hits_taken_by, golem_hits: result.golem_hits,
+            death_cause: result.death_cause, companion: comp, ...(result.video ? { video: result.video } : {}) };
+        const lines = fightTimeline(tl_from, tl_to, age0, head, tail);
+        appendFileSync(path.resolve(argv.timeline), lines.join('\n') + '\n');
+        extra.timeline = { file: path.resolve(argv.timeline), lines: lines.length };
+    }
+    if (result.video) extra.video = result.video;
     if (trial) { // (climb) the trials.jsonl contract (README.md)
         return { batch: argv.batch ?? '', trial_id: trial.trial_id, scenario: scenario_name, tier: tier_name, env: env_name, blocks: trial.blocks, companion: level,
             seed, repeat, at: result.at, duration: result.duration, outcome: result.outcome, survived: result.survived, mobs: result.mobs, kills: result.kills,
@@ -346,9 +399,9 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
             death_cause: result.outcome === 'died' ? normalizeCause(result.death_cause, R) : null, turn_angle_mean: result.mean_turn_deg,
             companion_survived: comp ? comp.survived : null, companion_health_left: comp?.health_left ?? null, companion_damage_taken: comp?.damage_taken ?? null,
             companion_hits_taken_by: comp?.hits_taken_by ?? null, red_hits_on_companion: comp ? comp.red_hits : null, companion_death_cause: comp?.death_cause ?? null,
-            time_scale: TIME_SCALE, slot: SLOT, summoned: result.summoned, mobs_left: result.mobs_left, swings: result.swings, commit: COMMIT };
+            time_scale: TIME_SCALE, slot: SLOT, summoned: result.summoned, mobs_left: result.mobs_left, swings: result.swings, commit: COMMIT, ...extra };
     }
-    return result;
+    return { ...result, ...extra };
 }
 
 // ---- the runs --------------------------------------------------------------------------------------------------
