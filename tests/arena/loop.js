@@ -33,6 +33,8 @@ import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
 import { trials, seedOf, screenTrials, harnessHash, expectedHarnessHash, validateBatch, SUITE } from './suite.js';
+import * as SUITE_MOD from './suite.js';
+import { readdirSync } from 'fs';
 import { trialScore, trialScores, NORTH } from './score.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -105,6 +107,10 @@ function windowEnd(win, d = new Date()) { // epoch seconds of the window's next 
 // ---------------- state ----------------
 const save = () => { writeFileSync(STATE_FILE + '.tmp', JSON.stringify(S, null, 1)); renameSync(STATE_FILE + '.tmp', STATE_FILE); };
 const ledger = (o) => appendFileSync(LEDGER, JSON.stringify({ at: new Date().toISOString(), ...o }) + '\n');
+// (lab, LAB.md) the events the lab's agents are woken by: slate-accepted, slate-done, full-done, incumbent, reload
+const EVENTS = path.join(STATE_DIR, 'events.jsonl');
+const event = (o) => appendFileSync(EVENTS, JSON.stringify({ at: new Date().toISOString(), ...o }) + '\n');
+const SLATES = path.join(STATE_DIR, 'slates');
 let S = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : null;
 
 if (argv.status) {
@@ -131,6 +137,8 @@ const KNOBS = [];
     if (s.type === 'object' && s.properties) { for (const [k, v] of Object.entries(s.properties)) walk(v, [...at, k]); return; }
     KNOBS.push({ path: at, type: s.enum ? 'enum' : s.type, min: s.minimum, max: s.maximum, enum: s.enum });
 })(SCHEMA.properties.settings, []);
+// (lab) the pieces' options (tests/arena/options/*.json) too, when suite.js has them: allOptions() = core + pieces
+if (typeof SUITE_MOD.allOptions === 'function') { KNOBS.length = 0; for (const k of SUITE_MOD.allOptions()) KNOBS.push({ ...k, path: Array.isArray(k.path) ? k.path : String(k.path).split('.') }); }
 const get = (o, p) => p.reduce((x, k) => x?.[k], o);
 const set = (o, p, v) => { let x = o; for (const k of p.slice(0, -1)) x = x[k] ??= {}; x[p.at(-1)] = v; };
 const key = (p) => p.join('.');
@@ -145,7 +153,7 @@ let rngState = 0;
 const rnd = () => { rngState = (rngState + 0x6D2B79F5) | 0; let t = rngState; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const gauss = () => Math.sqrt(-2 * Math.log(rnd() || 1e-9)) * Math.cos(2 * Math.PI * rnd());
 function move(s, k, dir = 0) {
-    const cur = get(s, k.path);
+    const cur = get(s, k.path) ?? k.default;
     if (k.type === 'boolean') return !cur;
     if (k.type === 'enum') { const o = k.enum.filter(x => x !== cur); return o[Math.floor(rnd() * o.length)]; }
     const range = k.max - k.min;
@@ -208,11 +216,11 @@ function writeBatch(id, settings, parent, note, extra = {}) {
 }
 const nextId = () => `${PREFIX}-${String(S.next++).padStart(4, '0')}`;
 function chunksOf(ids, size) { const out = []; for (let i = 0; i < ids.length; i += size) out.push({ n: out.length, ids: ids.slice(i, i + size), state: 'queued', round: 0 }); return out; }
-function newBatch(id, settings, parent, how) {
+function newBatch(id, settings, parent, how, extra = {}) {
     const d = diffOf(S.batches[parent]?.settings ?? refDoc.settings, settings);
     const diff_text = d.map(x => `${x.knob} ${x.from} -> ${x.to}`).join('; ');
     writeBatch(id, settings, parent, `loop candidate (parent ${parent}): ${diff_text || 'the reference settings'}`, { how });
-    S.batches[id] = { id, parent, settings, diff: d, diff_text, how, status: 'screen-queued', created: now(), stages: { screen: { chunks: chunksOf(SCREEN_IDS, argv['screen-chunk']) } } };
+    S.batches[id] = { id, parent, settings, diff: d, diff_text, how, ...extra, status: 'screen-queued', created: now(), stages: { screen: { chunks: chunksOf(SCREEN_IDS, argv['screen-chunk']) } } };
     ledger({ event: 'created', batch: id, parent, how, diff: d });
 }
 if (!S) {
@@ -510,9 +518,10 @@ function evaluate(b, stage) {
         const better = r.n >= FULL_IDS.length * 0.8 && r.ci[0] > 0 && r.wmean > 0;
         B.full = { ...r, vs: inc.full_batch, fights: have, score_js: scoreJs(b, inc.full_batch) };
         ledger({ event: 'full', batch: b, parent: B.parent, vs: inc.full_batch, diff: B.diff, ...r, score_js: B.full.score_js, better });
+        event({ event: 'full-done', batch: b, vs: inc.full_batch, n: r.n, mean: r.mean, ci: r.ci, wmean: r.wmean, better, by: B.how, slate: B.slate ?? null });
         log(`${b} full vs ${inc.full_batch}: mean ${r.mean} CI [${r.ci.join(', ')}], weighted ${r.wmean} (n ${r.n}) -> ${better ? 'NEW INCUMBENT' : 'not better'}`);
         if (better) {
-            ledger({ event: 'incumbent', batch: b, was: inc.id });
+            ledger({ event: 'incumbent', batch: b, was: inc.id }); event({ event: 'incumbent', batch: b, was: inc.id });
             S.incumbent = { id: b, screen_batch: b, full_batch: b, settings: B.settings, since: now() };
             B.status = 'incumbent';
             for (const x of Object.values(S.batches)) if (x.status === 'incumbent' && x.id !== b) x.status = 'was-incumbent';
@@ -537,7 +546,7 @@ function topUp(openScreeners) {
     const want = Math.max(1, openScreeners);
     while (inFlight(['screen-queued', 'screening']).filter(b => !b.baseline).length < want && !(TEST && S.next > (argv.candidates ?? 1))) {
         const { settings, how } = propose(S.incumbent.settings);
-        newBatch(nextId(), settings, S.incumbent.id, how);
+        newBatch(nextId(), settings, S.incumbent.id, how, { filler: true });
     }
 }
 function nextChunk(w) {
@@ -552,6 +561,89 @@ function nextChunk(w) {
     if (extras.length) return extras[0]; // a worker's own extras first: comparisons wait on them
     if (!fullOK(w)) fulls.length = 0;
     return (fullFirst ? fulls[0] ?? screens[0] : screens[0] ?? fulls[0]) ?? null;
+}
+
+
+// ---------------- lab (LAB.md): the Tester's slates, slate/full events, new code between chunks ----------------
+// A slate: results/loop/slates/pending/<id>.json, written by lab.js start-test (validated there and again here):
+// {note, setups: [{changes: {"a.b.c": value}, base: "incumbent" | batch id, why}], fulls: [batch ids], cancel: [ids]}
+function takeSlates() {
+    const dir = path.join(SLATES, 'pending'); if (!existsSync(dir)) return;
+    for (const f of readdirSync(dir).filter(x => x.endsWith('.json')).sort()) {
+        const file = path.join(dir, f), id = f.replace(/\.json$/, '');
+        let sl; try { sl = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { log(`slate ${id}: not JSON yet (${e.message})`); continue; }
+        S.slates ??= {};
+        const made = [], problems = [];
+        for (const [i, su] of (sl.setups ?? []).entries()) {
+            try {
+                const baseId = !su.base || su.base === 'incumbent' ? S.incumbent.id : su.base;
+                const base = baseId === S.incumbent.id ? S.incumbent.settings : S.batches[baseId]?.settings;
+                if (!base) throw new Error(`base ${baseId} unknown`);
+                const st = JSON.parse(JSON.stringify(base));
+                for (const [p, v] of Object.entries(su.changes ?? {})) set(st, p.split('.'), v);
+                fix(st);
+                const sig = JSON.stringify(st);
+                if (!diffOf(base, st).length && !Object.keys(su.changes ?? {}).length) throw new Error('no change');
+                const bid = nextId();
+                newBatch(bid, st, baseId, 'tester', { slate: id, why: su.why ?? '' });
+                if (!S.seen.includes(sig)) S.seen.push(sig);
+                made.push(bid);
+            } catch (e) { problems.push(`setup ${i + 1}: ${e.message}`); }
+        }
+        for (const b of sl.fulls ?? []) {
+            const B = S.batches[b];
+            if (!B || B.extra_of || !B.screen || ['full-queued', 'full-running', 'incumbent'].includes(B.status)) { problems.push(`full ${b}: not a screened candidate`); continue; }
+            B.status = 'full-queued'; B.stages.full = { chunks: chunksOf(FULL_IDS, argv['full-chunk']) }; B.full_by = 'tester';
+            ledger({ event: 'full-queued', batch: b, by: 'tester', slate: id }); log(`${b}: to the full stage (tester, ${id})`);
+        }
+        for (const b of sl.cancel ?? []) {
+            const B = S.batches[b];
+            if (B && B.status === 'screen-queued' && B.stages.screen.chunks.every(c => c.state === 'queued')) { B.status = 'cancelled'; ledger({ event: 'cancelled', batch: b, slate: id }); }
+            else problems.push(`cancel ${b}: not a queued, unstarted screen`);
+        }
+        S.slates[id] = { at: now(), note: sl.note ?? '', batches: made, fulls: sl.fulls ?? [], problems, done: !made.length };
+        mkdirSync(path.join(SLATES, 'accepted'), { recursive: true });
+        renameSync(file, path.join(SLATES, 'accepted', f));
+        ledger({ event: 'slate', slate: id, batches: made, fulls: sl.fulls ?? [], problems });
+        event({ event: 'slate-accepted', slate: id, batches: made, fulls: sl.fulls ?? [], problems });
+        log(`slate ${id}: ${made.length} setups queued${problems.length ? `, ${problems.length} problems` : ''}`);
+        if (!made.length) event({ event: 'slate-done', slate: id, results: [], problems });
+    }
+}
+function slatesDone() {
+    for (const [id, sl] of Object.entries(S.slates ?? {})) {
+        if (sl.done) continue;
+        const Bs = sl.batches.map(b => S.batches[b]).filter(Boolean);
+        if (Bs.some(B => ['screen-queued', 'screening'].includes(B.status))) continue;
+        sl.done = now();
+        const results = Bs.map(B => ({ batch: B.id, status: B.status, why: B.why, diff: B.diff_text, screen: B.screen ? { wmean: B.screen.wmean, n: B.screen.n, ci: B.screen.ci } : null }));
+        event({ event: 'slate-done', slate: id, passed: results.filter(r => r.status === 'waiting' || r.status === 'full-queued').length, results });
+        log(`slate ${id} done: ${results.filter(r => r.status !== 'rejected').length}/${results.length} passed`);
+    }
+}
+// New code on origin/combat-climb (a merged piece): stop handing out chunks, let the running ones finish, fast-forward
+// this checkout and exit 75; arena-loop.sh starts the loop again on the new commit (state resumes).
+let lastFetch = 0;
+function reloadCheck() {
+    if (TEST) return false;
+    if (!S.reload_to && Date.now() - lastFetch > 5 * 60000) {
+        lastFetch = Date.now();
+        try {
+            git('fetch', '-q', 'origin', 'combat-climb');
+            const remote = git('rev-parse', 'origin/combat-climb');
+            if (remote !== COMMIT && git('merge-base', '--is-ancestor', COMMIT, remote) === '') { S.reload_to = remote; log(`new code on origin/combat-climb (${remote.slice(0, 7)}): finishing the running chunks, then reloading`); }
+        } catch (e) { if (!/is-ancestor/.test(String(e))) log(`reload check: ${String(e.message).split('\n')[0]}`); }
+    }
+    if (!S.reload_to) return false;
+    if (running.size) return true; // no new chunks meanwhile
+    try {
+        if (git('status', '--porcelain', '--untracked-files=no')) throw new Error('the checkout has local changes');
+        git('merge', '-q', '--ff-only', S.reload_to);
+    } catch (e) { log(`reload failed (${e.message.split('\n')[0]}): carrying on with ${COMMIT.slice(0, 7)}`); delete S.reload_to; lastFetch = Date.now() + 55 * 60000; return false; }
+    event({ event: 'reload', from: COMMIT, to: S.reload_to }); ledger({ event: 'reload', from: COMMIT, to: S.reload_to });
+    log(`reloading on ${S.reload_to.slice(0, 7)}`); delete S.reload_to; save();
+    for (const w of WORKERS) if (reach(w)) stopWorker(w, 'reload');
+    process.exit(75);
 }
 
 // ---------------- stop ----------------
@@ -688,7 +780,9 @@ while (!stopping) {
         if (Date.now() - S.last_progress > argv['stall-minutes'] * 60000) finish(`no new fight in ${argv['stall-minutes']} min`);
         if ((S.bad_stages ?? 0) >= 3) finish('3 stages in a row failed');
         // new work, then hand it out
-        const free = live.filter(w => !running.has(w.name) && gates[w.name]?.open);
+        takeSlates(); slatesDone();
+        const holding = reloadCheck(); // new code waiting: no new chunks until the running ones end
+        const free = holding ? [] : live.filter(w => !running.has(w.name) && gates[w.name]?.open);
         topUp(free.filter(w => w.prefer !== 'full').length + (inFlight(['full-queued', 'full-running']).length ? 0 : free.filter(w => w.prefer === 'full').length));
         for (const w of free) {
             if (w.cooldown_until && Date.now() < w.cooldown_until) continue;
