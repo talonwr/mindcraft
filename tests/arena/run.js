@@ -202,9 +202,10 @@ function fightTimeline(from, to, age0, head, tail) {
     const rel = (l) => l.age !== null && age0 !== null ? round1((l.age - age0) / 20) : round1((l.t - (t0 ?? l.t)) / 1000);
     const P = (p) => [round1(p[0] - CX), round1(p[1] - Y), round1(p[2] - CZ)];
     const out = [JSON.stringify(head)];
+    const died = raw.find(l => l.ev === 'death'), cut = died ? rel(died) + 0.3 : Infinity; // after his death: the respawn outside, not the fight
     for (const l of raw) {
         const { age, t, k, ...rest } = l, tt = rel(l);
-        if (tt < -1) continue;
+        if (tt < -1 || (tt > cut && l.ev !== 'death_msg')) continue;
         if (k === 's') out.push(JSON.stringify({ k, t: tt, ...rest, p: P(rest.p), mobs: rest.mobs.map(m => [m[0], m[1], ...P(m.slice(2, 5)), m[5], m[6]]) }));
         else out.push(JSON.stringify({ k, t: tt, ...rest, ...(rest.at ? { at: P(rest.at) } : {}) }));
     }
