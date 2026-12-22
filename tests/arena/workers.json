@@ -3,7 +3,7 @@
  "time_scale": 10,
  "workers": [
   { "name": "mbp-boss", "ssh": "chrisrandall@mbp-boss", "dir": "builds/mc-arena/mindcraft", "home": "~/builds/mc-arena", "arenas": 6, "gate": "always", "primary": true, "prefer": "full", "caffeinate": true },
-  { "name": "mini", "local": true, "ssh": "talon@localhost", "dir": "/Users/talon/red/arena-worker/mindcraft", "home": "/Users/talon/red/arena-worker", "arenas": 2, "first_slot": 41,
+  { "name": "mini", "disabled": true, "why_disabled": "Talon 2026-12-21 8:54 PM: don't use the Mini", "local": true, "ssh": "talon@localhost", "dir": "/Users/talon/red/arena-worker/mindcraft", "home": "/Users/talon/red/arena-worker", "arenas": 2, "first_slot": 41,
     "gate": "always", "window": "22:30-06:30", "coord": false,
     "env": { "ARENA_JAVA": "/Users/talon/red/arena-worker/jdk/jdk-21.0.13.1+2/Contents/Home/bin/java", "ARENA_HEAP": "2G" },
     "guard": { "min_free_pct": 30, "swap_mb": 512, "start_free_pct": 40, "latch": true },
