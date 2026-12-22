@@ -28,7 +28,7 @@
 // Locked files are not changed: this only drives bulk.js and reads score.js.
 
 import { spawnSync, execFileSync } from 'child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, copyFileSync, renameSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, copyFileSync, renameSync, statSync } from 'fs';
 import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
@@ -62,9 +62,10 @@ const time_scale = Number(argv['time-scale'] ?? JSON.parse(readFileSync(path.joi
 // a worker's own time_scale (workers.json) wins: fighen-vm's x86 bots fall behind at 10x (paired score -0.22 vs mbp-boss), match at 5x
 
 // ---------------- workers ----------------
-const CFG = JSON.parse(readFileSync(path.join(here, 'workers.json'), 'utf8'));
-let WORKERS = CFG.workers.filter(w => !w.disabled && w.loop !== false);
-if (argv['only-workers']) WORKERS = WORKERS.filter(w => String(argv['only-workers']).split(',').includes(w.name));
+const WORKERS_FILE = path.join(here, 'workers.json');
+const CFG = JSON.parse(readFileSync(WORKERS_FILE, 'utf8'));
+const wanted = (w) => !w.disabled && w.loop !== false && (!argv['only-workers'] || String(argv['only-workers']).split(',').includes(w.name));
+let WORKERS = CFG.workers.filter(wanted);
 const PRIMARY = CFG.workers.find(w => w.primary);
 const PATHX = 'export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin;';
 const nodeOf = (w) => w.node ?? '/opt/homebrew/opt/node@22/bin/node';
@@ -505,6 +506,55 @@ process.on('SIGTERM', () => finish('SIGTERM'));
 process.on('SIGINT', () => finish('SIGINT'));
 process.on('uncaughtException', (e) => { log(`error: ${e.stack || e}`); finish('loop error', 1); });
 
+// ---------------- workers.json, re-read between chunks ----------------
+// workers.json is read again whenever it changes (mtime); a worker's new settings (arenas, time_scale, gates, env, ...)
+// apply only while no chunk of ours runs there (a running chunk finishes as it was started; then its arenas are
+// cleaned and the next chunk starts with the new settings). Added / enabled workers get the code before their first
+// chunk; disabled / removed ones are cleaned and dropped once their chunk is done. The primary stays as started.
+// A workers.json that does not parse is ignored (logged) until it does.
+const RUNTIME_KEYS = ['server_up', 'idle_since', 'fails', 'cooldown_until', 'pending_push', 'host_seen'];
+let workersStamp = (() => { try { return statSync(WORKERS_FILE).mtimeMs; } catch { return 0; } })();
+let workersPending = null; // the parsed new workers.json, until every change in it is applied
+function reloadWorkers(live) {
+    let m = 0; try { m = statSync(WORKERS_FILE).mtimeMs; } catch { return; }
+    if (m !== workersStamp) {
+        workersStamp = m;
+        try {
+            const doc = JSON.parse(readFileSync(WORKERS_FILE, 'utf8'));
+            if (!Array.isArray(doc.workers) || doc.workers.some(w => !w?.name || !w.ssh || !w.dir)) throw new Error('workers[] needs name, ssh, dir');
+            workersPending = doc; log('workers.json changed: applying each worker\'s change between its chunks');
+        } catch (e) { log(`workers.json changed but not usable (${e.message}): keeping the workers as they are`); return; }
+    }
+    if (!workersPending) return;
+    let left = 0;
+    const names = new Set([...workersPending.workers.map(w => w.name), ...live.map(w => w.name)]);
+    for (const name of names) {
+        const nw = workersPending.workers.find(w => w.name === name), i = live.findIndex(w => w.name === name), old = live[i];
+        if (old && PRIMARY && name === PRIMARY.name) continue; // the primary is kept as the loop started
+        const strip = (w) => { const o = { ...w }; for (const k of RUNTIME_KEYS) delete o[k]; return JSON.stringify(o); };
+        const want = nw && wanted(nw);
+        if (old && want && strip(old) === strip(nw)) continue; // unchanged
+        if (!old && !want) continue;
+        if (old && running.has(name)) { left++; continue; } // after its chunk
+        if (old && old.server_up) { stopWorker(old, 'workers.json changed'); old.server_up = false; }
+        const k = CFG.workers.findIndex(w => w.name === name);
+        if (nw) { if (k >= 0) CFG.workers[k] = nw; else CFG.workers.push(nw); } // merge() / primaryMeta() look workers up here
+        if (old && !want) {
+            live.splice(i, 1); WORKERS = WORKERS.filter(w => w.name !== name);
+            log(`${name}: ${nw ? 'disabled' : 'removed'} in workers.json: no more chunks there`); ledger({ event: 'worker', worker: name, change: nw ? 'disabled' : 'removed' });
+            continue;
+        }
+        const fresh = { ...nw };
+        if (old) { for (const k2 of RUNTIME_KEYS) if (old[k2] !== undefined) fresh[k2] = old[k2]; fresh.server_up = false; if (old.ssh !== nw.ssh || old.dir !== nw.dir) fresh.pending_push = true; live[i] = fresh; }
+        else { fresh.pending_push = true; live.push(fresh); } // code pushed (and its arenas cleaned) at first contact
+        WORKERS = [...WORKERS.filter(w => w.name !== name), fresh];
+        const d = old ? Object.keys({ ...old, ...nw }).filter(x => !RUNTIME_KEYS.includes(x) && JSON.stringify(old[x]) !== JSON.stringify(nw[x])) : [];
+        log(`${name}: ${old ? `settings from workers.json (${d.join(', ')}): ${nw.arenas} arenas at ${nw.time_scale ?? time_scale}x` : `added from workers.json: ${nw.arenas} arenas at ${nw.time_scale ?? time_scale}x`}`);
+        ledger({ event: 'worker', worker: name, change: old ? 'updated' : 'added', fields: d, arenas: nw.arenas, time_scale: nw.time_scale ?? time_scale });
+    }
+    if (!left) workersPending = null;
+}
+
 // ---------------- main ----------------
 if (existsSync(STOP_FILE)) { log(`stop file ${STOP_FILE} present: not starting (remove it to start)`); process.exit(0); }
 if ((Date.now() - Date.parse(S.started)) / 3600000 > argv['max-hours']) { log(`past ${argv['max-hours']} h since ${S.started}: not starting`); process.exit(0); }
@@ -525,6 +575,7 @@ while (!stopping) {
     try {
         if (existsSync(STOP_FILE)) finish(`stop file (${STOP_FILE})`);
         if ((Date.now() - Date.parse(S.started)) / 3600000 > argv['max-hours']) finish(`past ${argv['max-hours']} h`);
+        reloadWorkers(live);
         const gates = {};
         for (const w of live) {
             const cur = running.get(w.name);

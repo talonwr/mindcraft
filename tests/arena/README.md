@@ -202,6 +202,10 @@ from image `red-arena-base` and delete it; window 21:00-05:45, 7 arenas at **tim
 its bots fall behind and score 0.22 low against mbp-boss on the same seeds); `host_gate`: no new chunk while fighen's load1 > 12
 or MemAvailable < 6 GB; `ephemeral`: the loop pushes its commit again when the fresh VM's checkout is not on it, and refuses the
 VM if package.json / patches changed since the image (rebuild it). Host files: fighen:~/red-arena/vm/README.)
+`workers.json` is read again while the loop runs (when its mtime changes): a worker's new settings (arenas, time_scale,
+gates, env) apply between its chunks (a running chunk finishes as started, then its arenas are cleaned); an enabled /
+added worker gets the code before its first chunk; a disabled / removed one is cleaned and dropped after its chunk; the
+primary stays as started; a file that does not parse is ignored (logged). No restart of the loop needed.
 `worker-guard.sh` runs beside each worker's server and stops its arenas itself (`worker-clean.sh`: only that
 worker's arena processes, by path / pid file / cwd) on: memory free < 30% or swap +512 MB over the night's start
 (mini: then off for the rest of the night), any input or battery (mbp14), the end of the window, or no chunk for
