@@ -1134,7 +1134,7 @@ function respread() {
             medium: { before: kinds(before.medium), after: kinds(G.medium_ids), n_before: before.medium.length, n_after: G.medium_ids.length }, rechunked: touched };
         ledger({ event: 'respread', ...info });
         event({ event: 'respread', group: g, screen: info.screen.after, medium_trials: G.medium_ids.length, note: 'the quick test is now spread over the group\'s enemy kinds (an even share each, the hardest inside each); quick tests judged before were on the old screen' });
-        log(`${g}: screen re-picked (${SCREEN_PICK}): ${JSON.stringify(info.screen.after)}, ${info.screen.kept} of 50 kept; medium ${before.medium.length} -> ${G.medium_ids.length}; re-chunked ${touched.join(' ') || '-'}`);
+        log(`${g}: screen re-picked (${SCREEN_PICK}): ${JSON.stringify(info.screen.after)}, ${info.screen.kept} of ${G.screen_ids.length} kept (the rest new); medium ${before.medium.length} -> ${G.medium_ids.length}; re-chunked ${touched.join(' ') || '-'}`);
     }
 }
 
