@@ -223,10 +223,38 @@ worker's arena processes, by path / pid file / cwd) on: memory free < 30% or swa
 Stops itself after 72 h from its first start, 45 min with no new fight, 5 tick errors or 9 failed chunk starts in a
 row, or 3 stages in a row with under half their fights.
 
+### Situation groups (`groups.json`, 2026-12-22)
+Talon: each group is a completely separate hill-climb with its own best setup; combining the winners into RED's fight
+code is done by hand later, not by the lab. `groups.json` (locked: harness_hash 3c6eb2af57e8a841 from 2026-12-22)
+filters suite.json's dimensions (a dimension left out = every value); `suite.js` `groupOf(trial_id)` / `groupTrials` /
+`checkGroups` (every trial in exactly one group). Groups: melee-light-blocks 450 trials (horde5/10/20, golem_horde,
+drowned_land, endermen; gear none/wood/stone; blocks), melee-light-noblocks 450 (the same, no blocks), melee-heavy 900
+(the same enemies, iron/diamond/netherite), archers 900 (skeleton_ring, creeper_skeleton, pillagers), flyers 336 (blazes,
+ghast, wither). In `loop.js` each group (`S.groups[g]`) has its own incumbent, screen (its 50 hardest trials by the
+reference, `screenTrials` over the group), medium (`pickMedium` over the group, not in its screen, up to 300), full (its
+trials x 3, fulls workers), exam (its trials on the exam seeds; pairs carry `group`), candidates, filler search (sigma,
+coordinate cursor, seen list) and the same statistics and rules over its own trials; `--max-waiting / --max-fulls /
+--max-mediums` apply per group. Every batch has `group`; state, ledger and events carry it. Fights are shared where the
+pairing allows: seeds depend only on seed set + trial + repeat, so `B.reuse` (batches with the same settings, defaults
+filled in; not for a `retest`) counts their lines (and their extras') as B's and a stage's chunks hold only the missing
+trials. The first incumbent (`loop-0000` screen, `reference` full) serves every group; its extras carry `xgroup`.
+Scheduling: extras first, then a group by weighted round-robin (stride: fights handed out per group / weight, weight =
+1 - the group's incumbent's mean full score, `--group-weights even` for 1 each; a group with nothing queued banks no
+credit), then that group's work in the worker's stage order; exams on the fulls worker once no full chunk waits.
+A state from before the groups is migrated once at start: every group starts from the overall incumbent; screens and
+mediums in flight are cancelled (their open slates end with a `slate-done` marked `superseded`); setups waiting for or in
+a full run become one full-stage setup per group (`how: regrouped`, reusing the old batch's full fights).
+`--groups a,b` climbs only those (tests); `--workers-file F` another workers file (tests); `--plan --state-dir D` on a copy
+of the state: migrate, fill each group's queue, print it and the fulls worker's next chunks, touch no worker.
+
+    node tests/arena/loop.js --test --prefix groups --groups melee-light-blocks,flyers --workers-file W --no-ref-sync --ignore-window --screen-margin -1
+    node tests/arena/lab.js bests [--group G]     # each group's best settings, its full-run score (own and vs the reference)
+
 ### The lab (`lab.js`, option pieces; LAB.md)
 `node tests/arena/lab.js <command>` prints one JSON object (`{"error": ...}` and exit 1 on an error): status, results,
-options, history, start-test (slates to `results/loop/slates/pending/`), smoke, submit, merge, reject, decline, health,
-pause, resume, wake-plan, mark-woken, events. Its own state: `results/loop/lab.json`.
+options, history, start-test (slates to `results/loop/slates/pending/`; `group` required), smoke, submit, merge, reject,
+decline, health, pause, resume, wake-plan, mark-woken, events, fights, replay, bests. `--group G` on status, history,
+options, results, fights, replay, health, smoke, bests: one group. Its own state: `results/loop/lab.json`.
 **Option pieces**: `options/<piece>.json` (`piece`, `by` tactician | designer, `why`, `options: [{path, schema, default,
 description}]`; schema boolean, integer / number with minimum + maximum, or enum; defaults off: false, "off", or "v1" for a
 `<tactic>.version`). `suite.js` validates them (`loadOptions`), adds their paths to `validateBatch`, and `allOptions()` lists

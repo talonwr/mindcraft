@@ -3,11 +3,21 @@
 Talon, 2026-12-22. RED's combat hill-climb becomes an agent-run research loop. Later (once it works here) the general
 parts move to a new repo, talonwr/agent-laboratory, so any process can be optimized the same way.
 
+## Situation groups (Talon, 2026-12-22)
+
+The suite is split into **groups** (`groups.json`, locked): melee-light-blocks (450 trials), melee-light-noblocks (450),
+melee-heavy (900), archers (900), flyers (336); every trial in exactly one. **Each group is a completely separate
+climb**: its own best setup, screen (its 50 hardest trials), medium (its informative trials), full run (its trials x 3,
+mbp-boss), exam, candidates, filler search and statistics. A setup is tested and judged only on its own group. The
+machines are shared: the loop hands chunks to the groups by weighted round-robin, weighted toward the group whose best
+loses the most north-star points per trial. Options and pieces are shared: any option can be tried in any group.
+Combining the groups' best setups into RED's real fight code is not the lab's job (Red does it by hand, later).
+
 ## Roles
 
 | Agent | Job | May | May not |
 |---|---|---|---|
-| **Tester** (in charge) | Optimizes the north star: decides what is tested next | read results, code and notes; research the web; reason; queue slates with `start_test`; pick which screened setups get full runs | write or edit any code or files; declare a winner (the statistics in code do that) |
+| **Tester** (in charge) | Optimizes the north star: decides what is tested next, one group per slate | read results, code and notes; research the web; reason; queue slates with `start_test` (one group each); pick which screened setups get full runs | write or edit any code or files; declare a winner (the statistics in code do that) |
 | **Tactician** | Net new tactics: new moves behind new options | read everything; research; write new code and option files in his own worktree; run a smoke test; submit a piece; decline | edit existing code or options; touch the harness, scoring or suite; run full tests |
 | **Designer** | Better versions of existing tactics and reflexes | same as Tactician, but his pieces are new *versions* of existing code (`<tactic>.version: v2`), never edits in place | same as Tactician |
 | **Lab manager** | Keeps the test environment honest | read everything; check workers, machine bias, invalid or half-finished fights, speed validity, drift; pause and resume the loop; notes to Red on the board | change settings, code, slates or results |
@@ -22,16 +32,20 @@ Red stays above them: hires, fixes the infrastructure the lab manager reports, a
   `tests/arena/options/<piece>.json` (path, type, range or list, default, one-line description, author, why). Its
   default is always "off" or "v1", so every setup that doesn't mention it fights exactly as before, and every past
   result stays valid.
-- **Setup** (batch): one full set of option values. **Slate**: the setups the Tester queues in one go (up to 25 quick
-  tests, plus which screened setups go to a full run).
-- **Quick test** (screen): 50 hard trials, 1 fight each. **Medium**: ~300 trials the reference neither always wins nor
-  always loses (its mean 0.1-0.9, spread over the scenarios, not the screen's), 1 fight each, on its own seed set
-  (`climb-medium-1`), on any worker, machine-matched against the best's medium. **Full run**: all 3,036 trials x 3, on
-  mbp-boss only.
+- **Group**: one situation (groups.json) with its own climb. **Setup** (batch): one full set of option values, in one
+  group. **Slate**: the setups the Tester queues in one go for ONE group (up to 25 quick tests, plus which screened
+  setups of that group go to a medium or a full run).
+- **Quick test** (screen): the group's 50 hardest trials, 1 fight each. **Medium**: up to 300 of the group's trials the
+  reference neither always wins nor always loses (its mean 0.1-0.9, spread over the scenarios, not the screen's), 1 fight
+  each, on its own seed set (`climb-medium-1`), on any worker, machine-matched against the group's best's medium.
+  **Full run**: all the group's trials x 3, on mbp-boss only.
+- Fights are reused: seeds depend only on the seed set, trial and repeat, so a setup with the same settings as an
+  earlier one (in any group) starts with its fights; only the missing trials run.
 - The path: screen pass -> `waiting` -> medium (the best passers first, at most 4 at once) -> pass (paired mean > 0,
   weighted > 0, 95% CI lower bound > -0.04) -> `waiting-full` -> full (the best medium first, at most 2 at once).
   A slate's `mediums: [ids]` sends screened setups to a medium; `fulls: [ids]` sends them straight to a full run.
-- A setup becomes the new best only by the existing rule, in code: full run vs the best, machine-matched, 95% CI above 0.
+- A setup becomes its group's new best only by the existing rule, in code: full run vs the group's best, machine-matched,
+  95% CI above 0, over the group's trials.
 
 ## The cycle (wakes come from the loop's events, not a clock)
 
@@ -43,8 +57,9 @@ Red stays above them: hires, fixes the infrastructure the lab manager reports, a
    - each of their merged pieces has been tried (in 3 or more quick tests, or one full run);
    - no submitted piece of theirs still waits for review.
    Each either submits one piece or declines with a one-line reason.
-4. Once both have answered (or after 90 minutes), the Tester wakes. He reads what changed (results, new options) and
-   queues the next slate with `start_test`, each setup with a one-line reason.
+4. Once both have answered (or after 90 minutes), the Tester wakes. He reads what changed (results, new options),
+   picks the group with the most to gain (`lab_status` without a group: `to_gain`, its queue, what was tried there) and
+   queues the next slate for that group with `start_test`, each setup with a one-line reason.
 5. The lab manager wakes every 2 hours and after every full run. It pauses the loop if results are being ruined, and
    leaves Red a note for anything to fix.
 
@@ -67,20 +82,24 @@ through MCP tools (services/agent `pieces/channels/lab-mcp.ts`), each agent only
 
 | Tool | Tester | Tactician / Designer | Lab manager |
 |---|---|---|---|
-| `lab_status`: the best setup, queue, workers, rate, recent events | yes | yes | yes |
+| `lab_status`: per group (best, its full score, loss per trial, to_gain, queue), or one group's detail with `group` | yes | yes | yes |
 | `lab_results`: one setup vs another, machine-matched, broken down by scenario, terrain, gear, companion | yes | yes | yes |
 | `lab_options`: every option, its range, default, origin, and how it has done | yes | yes | yes |
 | `lab_history`: recent setups, what changed, quick-test and full-run results | yes | yes | yes |
 | `lab_fights`: one setup's fights, the worst first (score, outcome, kills, health, death cause, hits taken by, worker, seed) | yes | yes | yes |
 | `lab_replay`: one fight again on mbp-boss with a timeline, a text summary, 4-8 still frames and the video (README: Replays) | yes | yes | yes |
-| `start_test`: queue a slate | yes | | |
+| `start_test`: queue a slate for one group (`group` required) | yes | | |
 | `lab_smoke`, `lab_submit`, `lab_decline` | | yes | |
 | `lab_health` (with the exam results), `lab_pause`, `lab_resume` | | | yes |
 
+Every reading tool takes an optional `group` (status, history, options: a short per-group summary without it; results,
+fights, replay: a setup's own group). `node tests/arena/lab.js bests` (Red only, read-only) prints each group's best
+settings and full-run score.
+
 ## Guardrails
 
-- The exam (held-out seeds, the whole suite x 1, mbp-boss only) runs for each new best and the best before it, queued
-  by the loop itself; its lines stay in `exam.jsonl` and never feed a keep / revert decision. Only `lab_health` shows it
+- The exam (held-out seeds, the group's trials x 1, mbp-boss only) runs for each group's new best and the best before it,
+  queued by the loop itself; its lines stay in `exam.jsonl` and never feed a keep / revert decision. Only `lab_health` shows it
   (`exam: [{batch, vs, mean, ci, wmean, at}]`; a problem when the new best's CI upper bound is below 0), and an
   `exam-done` event wakes the lab manager. The Tester never sees it (status, history, results, options, `events --no-exam`).
 - Locked files (harness, scenarios, suite, scorer, runner) change only by Red, re-locked on purpose.
