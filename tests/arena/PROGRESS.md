@@ -212,8 +212,9 @@ seed set `reference` repeat 0, compared seed for seed with mbp-boss's reference 
 Same 126 seeds against each other: VM 14 vs 7 +0.041 (-0.015..+0.096), 11 vs 7 +0.025, mac 4 vs VM 11 +0.035, mac 3 vs
 VM 11 +0.008: more arenas cost nothing, and every re-run (two machines, both speeds) is 0.03-0.09 under mbp-boss's
 reference lines on those 126 seeds (golem_horde -0.2 to -0.3 everywhere), while 66 other seeds match. Either the reference
-lines run a little high there or 10x on mbp-boss differs; watch it (a screen/full pairs within the loop's own runs, so
-it does not bias keep/revert as long as a batch is compared with runs on the same mix of workers).
+lines run a little high there or 10x on mbp-boss differs; watch it: screens compare loop runs with loop runs, but a full
+is paired with the reference (mbp-boss only) until the first new incumbent, so full chunks on fighen-vm / fighen-mac would
+lean against a candidate (conservative: fewer, not false, incumbents).
 fighen-vm: 12 vCPU / 18 GiB (red-arena-up.sh; was 8 / 12), balloon free-page-reporting (raw.qemu.conf: without it qemu kept
 every page the guest ever touched: 7.7 GB RSS with 0.6 GB used), 14 arenas, heap 4G; peak VM load 7.5, 8 GB used; host
 load1 <= 7.4, MemAvailable >= 9.8 GB (gate now load1 > 14 / < 4 GB). fighen-mac: ~/red-arena (Node 22.24.0, Temurin
