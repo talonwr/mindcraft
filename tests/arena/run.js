@@ -317,11 +317,12 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
         const h = num(await run(`data get entity ${R} Health`));
         if (h !== null) { health = h; min_health = Math.min(min_health, h); }
         if (recorder) {
+            const vnow = recorder.now(); // (lab replay) where in the recording this moment is, taken with `elapsed`
             kills = await score('ar_kills');
             const red = TIMELINE_RAW ? lastRedSample(tl_from) : null; // (lab replay) what he is doing, in the caption
             const doing = red ? `\n${(red.do ?? []).join(' ') || '-'}` : '';
-            await recorder.stats(`t ${elapsed.toFixed(0).padStart(3)}s   RED health ${health.toFixed(1).padStart(4)}/20   mobs left ${left}/${total}   kills ${kills}${doing}`);
-            video_map.push([round1(elapsed), recorder.now()]);
+            await recorder.stats(`t ${TIMELINE_RAW ? elapsed.toFixed(1).padStart(5) : elapsed.toFixed(0).padStart(3)}s   RED health ${health.toFixed(1).padStart(4)}/20   mobs left ${left}/${total}   kills ${kills}${doing}`);
+            video_map.push([round1(elapsed), vnow]);
         }
         if (left === 0) {
             // cleared only with the kills to show for it, or the mobs seen going one by one: never all at once
