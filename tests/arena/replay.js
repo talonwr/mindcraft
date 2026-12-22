@@ -190,12 +190,12 @@ async function main() {
     if (spawnSync('git', ['cat-file', '-e', `${commit}:src/agent/timeline.js`], { cwd: repo }).status !== 0) fail(`${commit.slice(0, 7)} has no src/agent/timeline.js (the timeline needs it)`);
     const id = opt('id') ?? `${(batch ?? 'settings').replace(/[^\w.-]/g, '_')}.${trial_id.replace(/\|/g, '_')}.r${rep}.${Date.now().toString(36)}`;
     const local = path.join(RES, 'replays', id);
-    mkdirSync(local, { recursive: true });
 
     // ---- mbp-boss: the smoke checkout, free, on this commit
     const ready = rsh(`cd ${SMOKE.dir} 2>/dev/null && [ -d node_modules ] && [ -f "$ARENA_HOME/server/server.jar" ] && [ -d "$ARENA_HOME/tools/node_modules/playwright-core" ] && [ -d "$ARENA_HOME/browsers" ] && echo ready || echo missing`);
     if (ready !== 'ready') fail(`~/${SMOKE.dir} is not set up on mbp-boss (checkout + node_modules + server + tools/playwright-core + browsers)`);
     if (rsh(`[ -f "$ARENA_HOME/loop-bulk.pid" ] && kill -0 $(cat "$ARENA_HOME/loop-bulk.pid") 2>/dev/null && echo busy || echo free`) === 'busy') fail('the smoke checkout is busy (a smoke or another replay is running on mbp-boss): try again in a few minutes');
+    mkdirSync(local, { recursive: true });
     execFileSync('git', ['push', '-q', '-f', `${smokeHost()}:${SMOKE.dir}`, `${commit}:refs/heads/lab-replay`], { cwd: repo, stdio: 'pipe' });
     rsh(`cd ${SMOKE.dir} && git checkout -q -- tests/arena/harness.lock 2>/dev/null; git checkout -q --detach ${commit}`);
     const runs = sides.map((s, i) => {
