@@ -241,7 +241,7 @@ async function main() {
         }
         result.sides.push(side);
     }
-    rsh(`cd ${SMOKE.dir} && ARENA_HOME="$ARENA_HOME" tests/arena/worker-clean.sh >/dev/null 2>&1; ${runs.map(r => `rm -rf ${r.rel}/raw ${r.rel}/profiles`).join('; ')}`, { ok: true, timeout: 120000 });
+    rsh(`cd ${SMOKE.dir} && ARENA_HOME="$ARENA_HOME" tests/arena/worker-clean.sh >/dev/null 2>&1${argv['keep-raw'] ? '' : `; ${runs.map(r => `rm -rf ${r.rel}/raw ${r.rel}/profiles`).join('; ')}`}`, { ok: true, timeout: 120000 });
     result.minutes = +((Date.now() - t_start) / 60000).toFixed(1);
     result.start_error = startErr; result.timed_out = timedOut;
     result.ok = !startErr && !timedOut && result.sides.every(s => s.timeline && s.video && s.frames?.length);
