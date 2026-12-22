@@ -468,7 +468,7 @@ let stopping = false;
 function finish(why, code = 0) {
     if (stopping) return; stopping = true;
     log(`stopping: ${why}`); ledger({ event: 'stop', why });
-    for (const w of CFG.workers.filter(x => !x.disabled && x.loop !== false)) if (reach(w)) stopWorker(w, why);
+    for (const w of WORKERS) if (reach(w)) stopWorker(w, why); // only the loop's own workers (--only-workers)
     for (const B of Object.values(S.batches)) for (const st of Object.values(B.stages)) for (const c of st.chunks) if (c.state === 'running') c.state = 'queued';
     S.stopped = { at: now(), why }; save();
     process.exit(code);

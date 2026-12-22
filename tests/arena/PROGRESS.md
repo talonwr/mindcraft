@@ -187,3 +187,12 @@ repo, node_modules copied), `brew install openjdk@21 node@22`: brew upgraded sha
 /opt/homebrew/bin/node 26 (libsimdjson.34 gone from the opt link). Put back at once (opt/simdjson -> 5.0.5; node 26
 runs). The node@22 bottle wants libsimdjson.39, which neither version has: node@22 does not run there, so mbp14 is
 **off** (workers.json). Nothing runs on it.
+
+## Climb loop (2026-12-21 night)
+`loop.js` + `worker-guard.sh` / `worker-clean.sh` (README: "The overnight loop"). No locked file changed:
+harness_hash still 10520c22131a92cd. coord.js skips workers with `coord: false` (mini, mbp14: loop only).
+Workers set up: the Mini (`~/red/arena-worker`: clone, node_modules and Paper server copied from mbp-boss,
+portable Temurin 21.0.13.1; Homebrew node@22) and mbp14 (`~/red-arena`: portable Node 22.24.0 + Temurin 21, nothing
+from Homebrew; /opt/homebrew/bin/node still v26.15.1 after). 2-trial tests (kind test): mini 2/2 fights, memory free
+43% at the lowest (server + 2 arenas, heap 2G), swap flat; mbp14 2/2. Loop test (`--test`, looptest-0000/0001,
+kind test): baseline screen, candidate screen, full, paired comparison, merge into mbp-boss's results, clean stop.

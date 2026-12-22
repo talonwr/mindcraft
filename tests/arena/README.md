@@ -175,3 +175,30 @@ Per trial 0..1 = 0.5 kills/mobs + 0.2 RED survived + 0.2 companion survived + 0.
 with no companion its 0.2 is spread over the rest in proportion; golem hit or companion hit by RED = 0; invalid
 fights left out. Batch score = mean over its trials (mean over repeats first) weighted by difficulty
 max(0.2, 1 - reference's mean on that trial) (1 where the reference has none).
+
+### The overnight loop (`loop.js`, on the Mini; launchd `com.red.arena-loop`)
+    node tests/arena/loop.js                      # run / resume (state: results/loop/state.json, ledger: results/loop/ledger.jsonl)
+    node tests/arena/loop.js --status             # incumbent, every candidate, its screen / full numbers
+    touch tests/arena/results/loop/stop           # halts it at the next poll (30 s); every worker's arenas cleaned
+    launchctl bootout gui/$(id -u)/com.red.arena-loop    # the same (SIGTERM)
+    node tests/arena/loop.js --test --only-workers mini,mbp14 --ignore-window --screen-margin -1   # tiny check, kind test
+No AI: candidates are the incumbent's settings with one knob stepped (coordinate search, both directions in turn)
+or 1-3 knobs moved at random (step ~ sigma x the knob's range from batch.schema.json; sigma grows on a passed screen,
+shrinks on a failed one; booleans flipped, enums switched; knobs that do nothing in these settings are not moved:
+weights only with method score, a tactic's numbers only with it on, the shield numbers only with the block reflex on).
+Each is `batches/loop-NNNN.json` (git-ignored) with `_meta.parent`. Screen: the 50 hardest trials by the reference,
+1 repeat, on ONE seed set for everyone (`climb-screen-1`; `loop-0000` = the reference's settings on those seeds is
+the first incumbent's screen). Pass = difficulty-weighted paired mean difference vs the incumbent's screen > 0.01;
+at most 2 fulls queued/running, 3 passers waiting (the best goes first). Full: the whole suite x 3 on seed set
+`reference` (paired seed for seed with the reference and every other full); new incumbent when the paired 95% CI
+(score.js's t interval, over full-stage lines only: screen lines in the same batch folder are left out) is above 0
+and the weighted difference is positive. The exam seed set is never run or read.
+Workers (`workers.json`): mbp-boss (always, 6 arenas, prefers full chunks), mini (local, `~/red/arena-worker`,
+22:30-06:30 only, 2 arenas, server 46590 / RCON 46600, slots 41-42; start only with memory free >= 40%), mbp14
+(`~/red-arena`, portable Node 22 + Temurin 21, no Homebrew; 22:30-06:30, on AC, no input for 10 min, 3 arenas).
+`worker-guard.sh` runs beside each worker's server and stops its arenas itself (`worker-clean.sh`: only that
+worker's arena processes, by path / pid file / cwd) on: memory free < 30% or swap +512 MB over the night's start
+(mini: then off for the rest of the night), any input or battery (mbp14), the end of the window, or no chunk for
+15 min. Results land on mbp-boss in `results/<batch>/` (trials.jsonl + meta.json with `loop`), as the dashboard reads.
+Stops itself after 72 h from its first start, 45 min with no new fight, 5 tick errors or 9 failed chunk starts in a
+row, or 3 stages in a row with under half their fights.
