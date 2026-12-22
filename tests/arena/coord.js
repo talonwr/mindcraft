@@ -37,7 +37,7 @@ for (let i = 2; i < process.argv.length; i++) {
 argv['time-scale'] ??= Number(JSON.parse(readFileSync(path.join(here, 'workers.json'), 'utf8')).time_scale ?? 1);
 
 const CFG = JSON.parse(readFileSync(path.join(here, 'workers.json'), 'utf8'));
-let WORKERS = CFG.workers.filter(w => !w.disabled);
+let WORKERS = CFG.workers.filter(w => !w.disabled && w.coord !== false); // (loop) coord: false = loop.js only (night windows, guards)
 if (argv['only-workers']) WORKERS = WORKERS.filter(w => argv['only-workers'].split(',').includes(w.name));
 const PRIMARY = CFG.workers.find(w => w.primary);
 const log = (...a) => console.log(new Date().toLocaleTimeString('en-US', { timeZone: 'America/Phoenix' }), ...a);

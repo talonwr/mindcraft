@@ -1,9 +1,18 @@
 {
- "_doc": "coord.js workers: one line each. gate always | idle (borrowed laptop: AC, idle > 10 min, memory fine). arenas sized to RAM: ~450 MB an arena + 3G server.",
+ "_doc": "coord.js and loop.js workers: one line each. gate always | idle (Talon's laptop: AC, no input for 10 min, memory fine). window: Phoenix hours it may run. guard: worker-guard.sh limits (stops its arenas itself); latch: a memory/swap trip keeps it off for the rest of the night. coord: false = loop.js only (coord.js knows no windows). arenas sized to RAM: ~450 MB an arena + the server's heap. first_slot: arena k's MindServer port is 8130+k, x = 120k.",
  "time_scale": 10,
  "workers": [
-  { "name": "mbp-boss", "ssh": "chrisrandall@mbp-boss", "dir": "builds/mc-arena/mindcraft", "home": "~/builds/mc-arena", "arenas": 6, "gate": "always", "primary": true },
-  { "name": "mbp14", "ssh": "mbp14", "dir": "red-arena/mindcraft", "home": "~/red-arena", "arenas": 4, "gate": "idle", "min_free_pct": 40, "disabled": true, "why_disabled": "2026-12-21: Homebrew node@22 bottle needs libsimdjson.39 (not installable next to Talon's node 26); needs a node the copied node_modules (ABI 127) load in" },
-  { "name": "fighen-mac", "ssh": "fighen-mac", "dir": "red-arena/mindcraft", "home": "~/red-arena", "arenas": 6, "gate": "always", "disabled": true, "why_disabled": "Talon has not decided" }
+  { "name": "mbp-boss", "ssh": "chrisrandall@mbp-boss", "dir": "builds/mc-arena/mindcraft", "home": "~/builds/mc-arena", "arenas": 6, "gate": "always", "primary": true, "prefer": "full", "caffeinate": true },
+  { "name": "mini", "local": true, "ssh": "talon@localhost", "dir": "/Users/talon/red/arena-worker/mindcraft", "home": "/Users/talon/red/arena-worker", "arenas": 2, "first_slot": 41,
+    "gate": "always", "window": "22:30-06:30", "coord": false,
+    "env": { "ARENA_JAVA": "/Users/talon/red/arena-worker/jdk/jdk-21.0.13.1+2/Contents/Home/bin/java", "ARENA_HEAP": "2G" },
+    "guard": { "min_free_pct": 30, "swap_mb": 512, "start_free_pct": 40, "latch": true },
+    "_why": "Talon 2026-12-21: overnight only, max 2 arenas; it runs production (crashed from memory 2026-12-20). Server 46590 / RCON 46600 (server.properties), MindServer 8171-8172." },
+  { "name": "mbp14", "ssh": "talon@mbp14", "dir": "red-arena/mindcraft", "home": "$HOME/red-arena", "arenas": 3, "gate": "idle", "window": "22:30-06:30", "min_free_pct": 40, "min_idle_s": 600, "coord": false, "caffeinate": true,
+    "node": "$HOME/red-arena/node/node-v22.24.0-darwin-arm64/bin/node",
+    "env": { "ARENA_JAVA": "$HOME/red-arena/jdk/jdk-21.0.13.1+2/Contents/Home/bin/java", "ARENA_NODE": "$HOME/red-arena/node/node-v22.24.0-darwin-arm64/bin/node" },
+    "guard": { "min_free_pct": 30, "swap_mb": 1024 },
+    "_why": "Talon's laptop: overnight, AC, idle > 10 min, max 3 arenas; portable Node 22 + Temurin 21 under ~/red-arena, no Homebrew (a brew install broke his node 26 on 2026-12-21)." },
+  { "name": "fighen-mac", "ssh": "fighen-mac", "dir": "red-arena/mindcraft", "home": "~/red-arena", "arenas": 6, "gate": "always", "disabled": true, "why_disabled": "not a worker (Talon 2026-12-21)" }
  ]
 }
