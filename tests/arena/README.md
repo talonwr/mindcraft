@@ -231,7 +231,8 @@ filters suite.json's dimensions (a dimension left out = every value); `suite.js`
 drowned_land, endermen; gear none/wood/stone; blocks), melee-light-noblocks 450 (the same, no blocks), melee-heavy 900
 (the same enemies, iron/diamond/netherite), archers 900 (skeleton_ring, creeper_skeleton, pillagers), flyers 336 (blazes,
 ghast, wither). In `loop.js` each group (`S.groups[g]`) has its own incumbent, screen (its 50 hardest trials by the
-reference, `screenTrials` over the group), medium (`pickMedium` over the group, not in its screen, up to 300), full (its
+reference spread over its enemy kinds, `spreadScreenTrials`: an even share per kind, leftover to the kinds with the
+most trials, the hardest inside each; Talon 2026-12-22), medium (`pickMedium` over the group, not in its screen, up to 300), full (its
 trials x 3, fulls workers), exam (its trials on the exam seeds; pairs carry `group`), candidates, filler search (sigma,
 coordinate cursor, seen list) and the same statistics and rules over its own trials; `--max-waiting / --max-fulls /
 --max-mediums` apply per group. Every batch has `group`; state, ledger and events carry it. Fights are shared where the

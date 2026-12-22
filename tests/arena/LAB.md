@@ -7,7 +7,7 @@ parts move to a new repo, talonwr/agent-laboratory, so any process can be optimi
 
 The suite is split into **groups** (`groups.json`, locked): melee-light-blocks (450 trials), melee-light-noblocks (450),
 melee-heavy (900), archers (900), flyers (336); every trial in exactly one. **Each group is a completely separate
-climb**: its own best setup, screen (its 50 hardest trials), medium (its informative trials), full run (its trials x 3,
+climb**: its own best setup, screen (its 50 hardest trials, spread evenly over its enemy kinds), medium (its informative trials), full run (its trials x 3,
 mbp-boss), exam, candidates, filler search and statistics. A setup is tested and judged only on its own group. The
 machines are shared: the loop hands chunks to the groups by weighted round-robin, weighted toward the group whose best
 loses the most north-star points per trial. Options and pieces are shared: any option can be tried in any group.
@@ -35,7 +35,8 @@ Red stays above them: hires, fixes the infrastructure the lab manager reports, a
 - **Group**: one situation (groups.json) with its own climb. **Setup** (batch): one full set of option values, in one
   group. **Slate**: the setups the Tester queues in one go for ONE group (up to 25 quick tests, plus which screened
   setups of that group go to a medium or a full run).
-- **Quick test** (screen): the group's 50 hardest trials, 1 fight each. **Medium**: up to 300 of the group's trials the
+- **Quick test** (screen): the group's 50 hardest trials, 1 fight each, spread over its enemy kinds: an even share of the
+  50 per kind (the leftover to the kinds with the most trials), the hardest by the reference inside each kind. **Medium**: up to 300 of the group's trials the
   reference neither always wins nor always loses (its mean 0.1-0.9, spread over the scenarios, not the screen's), 1 fight
   each, on its own seed set (`climb-medium-1`), on any worker, machine-matched against the group's best's medium.
   **Full run**: all the group's trials x 3, on mbp-boss only.

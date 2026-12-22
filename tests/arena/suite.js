@@ -232,3 +232,22 @@ export function screenTrials(all, refScores = new Map(), n = SUITE.screen_size) 
     }
     return out;
 }
+
+/** (groups, Talon 2026-12-22) A group's screen, spread over its enemy kinds: an even share of the N per enemy kind
+ * (floor(N / kinds); the leftover slots, and any share a kind is too small to fill, go one each to the kinds with the
+ * most trials, ties in suite order); inside each kind its hardest trials by the reference (screenTrials over that
+ * kind alone, so a kind the reference has not fully scored gets the same stratified fill). The list interleaves the
+ * kinds round-robin (hardest of each first), so any prefix is spread too. */
+export function spreadScreenTrials(all, refScores = new Map(), n = SUITE.screen_size) {
+    const by = new Map();
+    for (const t of all) by.set(t.scenario, [...(by.get(t.scenario) ?? []), t]);
+    const kinds = [...by.keys()], quota = new Map();
+    const order = [...kinds].sort((a, b) => by.get(b).length - by.get(a).length); // the most trials first (stable: suite order)
+    let left = Math.min(n, all.length);
+    for (const k of kinds) { const q = Math.min(Math.floor(n / kinds.length), by.get(k).length); quota.set(k, q); left -= q; }
+    while (left > 0) { let any = false; for (const k of order) if (left > 0 && quota.get(k) < by.get(k).length) { quota.set(k, quota.get(k) + 1); left--; any = true; } if (!any) break; }
+    const lists = kinds.map(k => screenTrials(by.get(k), refScores, quota.get(k)));
+    const out = [];
+    for (let i = 0; lists.some(l => i < l.length); i++) for (const l of lists) if (i < l.length) out.push(l[i]);
+    return out;
+}

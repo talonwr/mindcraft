@@ -10,7 +10,7 @@
 //   node tests/arena/loop.js --test --only-workers mini,mbp14 --ignore-window   # tiny screen + tiny full, kind test
 //
 // 1. Difficulty per trial = max(0.2, 1 - the reference batch's mean score) (score.js / north-star.json).
-// 2. Screen = the 50 hardest trials by the reference (suite.js screenTrials), on ONE fixed seed set
+// 2. Screen = a group's 50 hardest trials by the reference, spread over its enemy kinds (suite.js spreadScreenTrials), on ONE fixed seed set
 //    (SCREEN_SEED_SET) for every candidate and for the incumbent, so the comparison is paired seed for seed.
 //    Medium (lab, 2026-12-22) = ~300 informative trials (reference mean 0.1..0.9, not in the screen, spread over the
 //    scenarios: S.medium_ids, picked once) x 1 on its own seed set (MEDIUM_SEED_SET), on any worker, machine-matched
@@ -48,7 +48,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, cop
 import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
-import { trials, seedOf, screenTrials, harnessHash, expectedHarnessHash, validateBatch, SUITE, groupNames, groupOf, checkGroups, GROUPS } from './suite.js';
+import { trials, seedOf, spreadScreenTrials, harnessHash, expectedHarnessHash, validateBatch, SUITE, groupNames, groupOf, checkGroups, GROUPS } from './suite.js';
 import * as SUITE_MOD from './suite.js';
 import { readdirSync } from 'fs';
 import { trialScore, trialScores, NORTH } from './score.js';
@@ -250,15 +250,18 @@ function pickMedium(pool, screenIds, n) {
     for (let i = 0; out.length < n; i++) { let any = false; for (const l of lists) if (i < l.length && out.length < n) { out.push(l[i]); any = true; } if (!any) break; }
     return out;
 }
-// (groups) a group's trial lists: screen = its 50 hardest by the reference (suite.js screenTrials over the group's
-// trials, as the overall screen was picked), medium = pickMedium over the group, full = all its trials (--test: 2),
-// exam = its full trials. Kept in the state once picked.
+// (groups) a group's trial lists: screen = its 50 hardest by the reference spread over its enemy kinds (suite.js
+// spreadScreenTrials: an even share per kind, the hardest inside each), medium = pickMedium over the group, full = all
+// its trials (--test: 2), exam = its full trials. Kept in the state once picked; a state picked by an older rule
+// (S.groups[g].screen_pick !== SCREEN_PICK) gets a new screen and medium (respread()).
+const SCREEN_PICK = 'spread-by-enemy-1'; // Talon 2026-12-22: the plain 50 hardest were lopsided (flyers all wither)
 function groupLists(g, saved) {
     const pool = ALL.filter(t => groupOf(t.trial_id) === g), ids = pool.map(t => t.trial_id);
-    let screen = saved?.screen_ids;
-    if (!screen) { screen = screenTrials(pool, refScores, SUITE.screen_size).map(t => t.trial_id); if (TEST) screen = screen.slice(0, argv['screen-size'] ?? 2); }
+    const keep = saved?.screen_ids && saved.screen_pick === SCREEN_PICK;
+    let screen = keep ? saved.screen_ids : null;
+    if (!screen) { screen = spreadScreenTrials(pool, refScores, SUITE.screen_size).map(t => t.trial_id); if (TEST) screen = screen.slice(0, argv['screen-size'] ?? 2); }
     const full = TEST ? (saved?.full_ids ?? ids.filter(id => refScores.has(id) && !screen.includes(id)).slice(0, argv['full-size'] ?? 2)) : ids;
-    const medium = saved?.medium_ids ?? pickMedium(pool, screen, argv['medium-size'] ?? (TEST ? 2 : 300));
+    const medium = (keep ? saved?.medium_ids : null) ?? pickMedium(pool, screen, argv['medium-size'] ?? (TEST ? 2 : 300));
     return { screen, medium, full, exam: full };
 }
 const seedSetsOf = (L) => ({
@@ -319,7 +322,7 @@ function newBatch(id, settings, parent, how, extra = {}) {
     S.groups[g].made = (S.groups[g].made ?? 0) + 1;
     ledger({ event: 'created', batch: id, group: g, parent, how, diff: d, ...(reuse.length ? { reuse } : {}) });
 }
-const newGroupState = (g, inc) => ({ incumbent: { ...JSON.parse(JSON.stringify(inc)), since: inc.since ?? now() }, screen_ids: GR[g].screen, medium_ids: GR[g].medium, ...(TEST ? { full_ids: GR[g].full } : {}),
+const newGroupState = (g, inc) => ({ incumbent: { ...JSON.parse(JSON.stringify(inc)), since: inc.since ?? now() }, screen_ids: GR[g].screen, medium_ids: GR[g].medium, screen_pick: SCREEN_PICK, ...(TEST ? { full_ids: GR[g].full } : {}),
     opt: { sigma: 0.12, coord: { i: 0, dir: 1 } }, seen: [sigOf(inc.settings)], served: 0, made: 0, created: now() });
 if (!S) {
     rngState = 20261221;
@@ -1086,6 +1089,55 @@ function migrate() {
     log(`groups: ${GROUP_NAMES.length} climbs from ${inc.id}; cancelled ${cancelled.length} screens / mediums; regrouped ${Object.keys(regrouped).join(', ') || 'none'} into per-group fulls`);
 }
 
+// ---------------- (groups) a screen picked by an older rule: re-picked once (SCREEN_PICK) ----------------
+// GR already holds the new screen and medium (groupLists). The state takes them; fights already run stay and count only
+// for trials still in the new lists. In-flight work is re-chunked to what is missing: a candidate's queued screen or
+// medium, and the incumbent's running screen / medium extras (per worker: the new list minus what that worker already
+// has and what another running extra will bring). Done chunks stay (renumbered). Judged results stay as they were.
+function rechunk(st, ids, stage) {
+    const done = st.chunks.filter(c => c.state === 'done');
+    const fresh = chunksOf(ids, argv[`${stage}-chunk`]);
+    st.chunks = [...done, ...fresh].map((c, i) => ({ ...c, n: i }));
+}
+function respread() {
+    for (const g of GROUP_NAMES) {
+        const G = S.groups[g]; if (G.screen_pick === SCREEN_PICK) continue;
+        const before = { screen: G.screen_ids ?? [], medium: G.medium_ids ?? [] };
+        G.screen_ids = GR[g].screen; G.medium_ids = GR[g].medium; G.screen_pick = SCREEN_PICK;
+        const kinds = (ids) => ids.reduce((m, id) => { const k = id.split('|')[0]; m[k] = (m[k] ?? 0) + 1; return m; }, {});
+        const touched = [];
+        for (const B of Object.values(S.batches)) {
+            if (B.group !== g || B.extra_of || B.exam_of) continue;
+            for (const [stage, sts] of [['screen', ['screen-queued', 'screening']], ['medium', ['medium-queued', 'medium-running']]]) {
+                if (!sts.includes(B.status) || !B.stages[stage]) continue;
+                const miss = missingIds(B.id, stage, g); rechunk(B.stages[stage], miss, stage);
+                if (miss.length < idsOf(stage, g).length) B.stages[stage].reused = idsOf(stage, g).length - miss.length; else delete B.stages[stage].reused;
+                const open = B.stages[stage].chunks.some(c => c.state !== 'done'), started = B.stages[stage].chunks.some(c => c.state === 'done');
+                B.status = open && !started ? sts[0] : sts[1];
+                touched.push(`${B.id}/${stage}`);
+            }
+        }
+        for (const owner of new Set([incOf('screen', g)])) {
+            const O = S.batches[owner]; if (!O) continue;
+            const xs = (O.extras ?? []).map(x => S.batches[x]).filter(x => x && x.xgroup === g && x.status === 'extra-running' && ['screen', 'medium'].includes(x.xstage));
+            for (const X of xs) {
+                const stage = X.xstage, wn = X.only;
+                const have = new Set(linesOf(owner).filter(l => workerOf(l) === wn).map(lineKey));
+                const pending = new Set((O.extras ?? []).map(x => S.batches[x]).filter(x => x && x.id !== X.id && x.only === wn && x.xstage === stage && x.status === 'extra-running')
+                    .flatMap(x => x.stages[stage].chunks.filter(c => c.state !== 'done' || !c.merged).flatMap(c => c.ids)));
+                const miss = [...new Set(expectedKeys(stage, g).filter(k => !have.has(k)).map(k => k.split('|').slice(0, 5).join('|')))].filter(id => !pending.has(id));
+                rechunk(X.stages[stage], miss, stage);
+                touched.push(`${X.id}/${stage}(${miss.length})`);
+            }
+        }
+        const info = { group: g, rule: SCREEN_PICK, screen: { before: kinds(before.screen), after: kinds(G.screen_ids), kept: G.screen_ids.filter(id => before.screen.includes(id)).length },
+            medium: { before: kinds(before.medium), after: kinds(G.medium_ids), n_before: before.medium.length, n_after: G.medium_ids.length }, rechunked: touched };
+        ledger({ event: 'respread', ...info });
+        event({ event: 'respread', group: g, screen: info.screen.after, medium_trials: G.medium_ids.length, note: 'the quick test is now spread over the group\'s enemy kinds (an even share each, the hardest inside each); quick tests judged before were on the old screen' });
+        log(`${g}: screen re-picked (${SCREEN_PICK}): ${JSON.stringify(info.screen.after)}, ${info.screen.kept} of 50 kept; medium ${before.medium.length} -> ${G.medium_ids.length}; re-chunked ${touched.join(' ') || '-'}`);
+    }
+}
+
 // ---------------- main ----------------
 if (existsSync(STOP_FILE)) { log(`stop file ${STOP_FILE} present: not starting (remove it to start)`); process.exit(0); }
 if ((Date.now() - Date.parse(S.started)) / 3600000 > argv['max-hours']) { log(`past ${argv['max-hours']} h since ${S.started}: not starting`); process.exit(0); }
@@ -1096,6 +1148,7 @@ for (const B of Object.values(S.batches)) for (const st of Object.values(B.stage
 if (argv.plan) {
     if (!S.groups) migrate();
     for (const g of GROUP_NAMES) if (!S.groups[g]) S.groups[g] = newGroupState(g, S.incumbent);
+    respread();
     groupExams(); topUp(Number(argv['open-screeners'] ?? 1)); liftIdle();
     for (const g of GROUP_NAMES) { // the incumbent's coverage, as the tick does (every worker in workers.json)
         const I = S.batches[incG(g).screen_batch], names = WORKERS.map(w => w.name);
@@ -1128,6 +1181,7 @@ for (const g of GROUP_NAMES) if (!S.groups[g]) { // a group added to groups.json
     const first = S.incumbent ?? { id: REF, screen_batch: Object.values(S.batches).find(B => B.baseline)?.id, full_batch: REF, settings: refDoc.settings };
     S.groups[g] = newGroupState(g, first); ledger({ event: 'group-added', group: g, from_incumbent: first.id }); log(`group ${g}: new, from ${first.id}`);
 }
+respread();
 groupExams();
 save();
 let lastTotal = null; const t0 = Date.now(); const hist = []; // [time, total fights merged by the loop]

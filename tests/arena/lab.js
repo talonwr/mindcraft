@@ -218,7 +218,7 @@ C.status = () => {
     const inc = incOf(S, g), IB = S.batches[inc.id], G = S.groups[g], ss = seedSets(S, g);
     out({ group: g, about: aboutOf(g), standing: groupSummary(S, g),
         incumbent: { id: inc.id, since: inc.since, was: inc.was ?? null, screen_batch: inc.screen_batch, medium_batch: incMedium(S, g), full_batch: inc.full_batch, settings: inc.settings, full: IB?.full ?? null, medium: IB?.medium ?? null, screen: IB?.screen ?? null },
-        stages: { screen: `${(G.screen_ids ?? []).length} trials x 1 (${SCREEN_SEED_SET}): the group's hardest`, medium: `${(G.medium_ids ?? []).length} trials x 1 (${S.medium_seed_set ?? MEDIUM_SEED_SET})`, full: `${ss.full_ids.length} trials x ${S.test ? 1 : SUITE.repeats} (${FULL_SEED_SET}, mbp-boss only)` },
+        stages: { screen: `${(G.screen_ids ?? []).length} trials x 1 (${SCREEN_SEED_SET}): the group's hardest, spread over its enemy kinds`, medium: `${(G.medium_ids ?? []).length} trials x 1 (${S.medium_seed_set ?? MEDIUM_SEED_SET})`, full: `${ss.full_ids.length} trials x ${S.test ? 1 : SUITE.repeats} (${FULL_SEED_SET}, mbp-boss only)` },
         filler_search: { sigma: G.opt?.sigma ?? null },
         queue: { screen: q(['screen-queued', 'screening'], 'screen'), medium: q(['medium-queued', 'medium-running'], 'medium'), full: q(['full-queued', 'full-running'], 'full'),
             waiting_for_medium: Object.values(S.batches).filter(B => B.status === 'waiting' && inG(B)).map(B => B.id), waiting_for_full: Object.values(S.batches).filter(B => B.status === 'waiting-full' && inG(B)).map(B => B.id),
