@@ -65,6 +65,8 @@ through MCP tools (services/agent `pieces/channels/lab-mcp.ts`), each agent only
 | `lab_results`: one setup vs another, machine-matched, broken down by scenario, terrain, gear, companion | yes | yes | yes |
 | `lab_options`: every option, its range, default, origin, and how it has done | yes | yes | yes |
 | `lab_history`: recent setups, what changed, quick-test and full-run results | yes | yes | yes |
+| `lab_fights`: one setup's fights, the worst first (score, outcome, kills, health, death cause, hits taken by, worker, seed) | yes | yes | yes |
+| `lab_replay`: one fight again on mbp-boss with a timeline, a text summary, 4-8 still frames and the video (README: Replays) | yes | yes | yes |
 | `start_test`: queue a slate | yes | | |
 | `lab_smoke`, `lab_submit`, `lab_decline` | | yes | |
 | `lab_health`, `lab_pause`, `lab_resume` | | | yes |

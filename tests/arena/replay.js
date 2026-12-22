@@ -243,7 +243,7 @@ async function main() {
         }
         result.sides.push(side);
     }
-    rsh(`cd ${SMOKE.dir} && ARENA_HOME="$ARENA_HOME" tests/arena/worker-clean.sh >/dev/null 2>&1${argv['keep-raw'] ? '' : `; ${runs.map(r => `rm -rf ${r.rel}/raw ${r.rel}/profiles`).join('; ')}`}`, { ok: true, timeout: 120000 });
+    rsh(`cd ${SMOKE.dir} && ARENA_HOME="$ARENA_HOME" tests/arena/worker-clean.sh >/dev/null 2>&1${argv['keep-raw'] ? '' : `; ${runs.map(r => `rm -rf ${r.rel}/raw ${r.rel}/profiles ${r.rel}/*.mp4`).join('; ')}`}`, { ok: true, timeout: 120000 });
     result.minutes = +((Date.now() - t_start) / 60000).toFixed(1);
     result.start_error = startErr; result.timed_out = timedOut;
     const o = result.original?.outcome, n = result.sides[0]?.trial_line?.outcome;

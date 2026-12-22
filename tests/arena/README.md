@@ -232,3 +232,31 @@ hooks `install(bot)` (reflexes.js), `plan(agent, ctx)` (combat.js, each round, m
 node_modules copied from ~/builds/mc-arena/mindcraft), `~/builds/mc-arena-smoke/server` (the arena server's files without
 its world; server 25690, RCON 25700, query 25765), slots 20-21 (MindServer 8150-8151), time scale 10, heap 2G. The first
 smoke on a fresh world fights during world generation (RED dies in seconds): run one throwaway smoke after a new world.
+
+### Replays (`replay.js`, lab.js `fights` / `replay`): seeing why RED lost a fight
+`run.js --timeline <file>` (off by default; a run without it writes exactly the lines it did) appends one fight's timeline
+as JSON lines: a `fight` head (trial, seed, kit, mobs), a sample every 0.5 s of game time (`k:"s"`: RED's place from the
+arena's centre, facing, health, food, held / off-hand item, `do`: attack:<mob#id>, block, eat, bow, sprint, jump / fall,
+pillar, wall_in, corner, creeper_stand, retreat; and every mob / the companion within 24: [type, id, x, y, z, health,
+distance]), events (`k:"e"`: hit_taken {by, via, dmg}, hit {on, dmg}, golem_hit, companion_hit, kill {who, by}, death,
+death_msg, block (shield), shield_broken, tactic {say}, action {label}, flag {pillar|wall_in|corner on/off}, log, shot,
+near (a projectile within 4)) and an `end` line (the result, and with --record the video's cut and its game-time map).
+RED's side is `src/agent/timeline.js`, loaded only when RED_TIMELINE_LOG is set (read-only; outside src/agent/fight, so
+codeHash is unchanged); times are the server's ticks from the fight's start. Under a time scale the recorder runs in a
+child process on the real clock (`recorder-child.mjs`): playwright's video came out empty on the scaled clock.
+
+    node tests/arena/lab.js fights --batch loop-0042 [--trial T] [--worst 20]      # its fights, the worst first
+    node tests/arena/lab.js replay --batch loop-0042 --trial 'horde20|none|open|noblocks|none' [--repeat r] [--vs B2]
+    node tests/arena/replay.js --settings my.json --trial T --seed 1a2b3c4d5e6f [--time-scale N] [--commit C]
+
+A replay runs ONE fight again on mbp-boss in the smoke checkout (slot 20, and 21 for the `--vs` side at the same time;
+never the loop's slots; it takes the smoke lock `loop-bulk.pid`, so a smoke and a replay never overlap) with
+`--timeline --record all`, at the result line's time scale but at most 5 (the video is real time), on this checkout's
+HEAD (pushed there). Back on the Mini in `results/replays/<id>/`: `timeline.jsonl`, `summary.txt` (the result, totals,
+the biggest damage spike, time spent per activity, then second by second at the key moments), `frame-N-<moment>-t<s>.png`
+(start, first contact, the damage spike, before the death and the death, or the last kill; 4-8), `fight.mp4`,
+`trial.json` (the replay's own line) and `replay.json` (everything, with paths); `vs/` the same for `--vs`. About 1
+minute for a short fight, 2 for one that runs the full 5 minutes. A fight is not deterministic: the replay may end
+otherwise than the original (`note` says so). The caption in the video lags up to ~1.5 s of game time; the frames are
+placed by the recording's own clock. Needs `~/builds/mc-arena-smoke/{tools,browsers}` (playwright-core and its Chromium,
+copied from ~/builds/mc-arena).
