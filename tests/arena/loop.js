@@ -44,11 +44,11 @@ for (let i = 2; i < process.argv.length; i++) {
     else { argv[k] = /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v; i++; }
 }
 const TEST = !!argv.test;
-const STATE_DIR = path.join(here, 'results', TEST ? 'loop-test' : 'loop');
+const STATE_DIR = path.join(here, 'results', TEST ? (argv.prefix ? `loop-test-${argv.prefix}` : 'loop-test') : 'loop');
 const STOP_FILE = path.join(STATE_DIR, 'stop');
 const LEDGER = path.join(STATE_DIR, 'ledger.jsonl');
 const STATE_FILE = path.join(STATE_DIR, 'state.json');
-const PREFIX = TEST ? 'looptest' : 'loop';
+const PREFIX = TEST ? (argv.prefix ? `looptest-${argv.prefix}` : 'looptest') : 'loop';
 const SCREEN_SEED_SET = 'climb-screen-1';
 const FULL_SEED_SET = 'reference';
 if ([SCREEN_SEED_SET, FULL_SEED_SET].includes(SUITE.exam.seed_set)) throw new Error('the exam seed set is held out');
@@ -59,6 +59,7 @@ const log = (...a) => console.log(new Date().toLocaleString('en-US', { timeZone:
 const NS = NORTH();
 const REF = NS.difficulty_weighting.reference_batch, MINW = NS.difficulty_weighting.min_weight;
 const time_scale = Number(argv['time-scale'] ?? JSON.parse(readFileSync(path.join(here, 'workers.json'), 'utf8')).time_scale ?? 10);
+// a worker's own time_scale (workers.json) wins: fighen-vm's x86 bots fall behind at 10x (paired score -0.22 vs mbp-boss), match at 5x
 
 // ---------------- workers ----------------
 const CFG = JSON.parse(readFileSync(path.join(here, 'workers.json'), 'utf8'));
@@ -241,6 +242,19 @@ function pushCode(w) {
     sh(w, `cd ${wdir(w)} && git checkout -q -- tests/arena/harness.lock 2>/dev/null; git checkout -q --detach ${COMMIT}`, { timeout: 120000 });
     const hh = sh(w, `cd ${wdir(w)} && ${nodeOf(w)} -e "import('./tests/arena/suite.js').then(m=>console.log(m.harnessHash()))"`);
     if (hh !== HH) throw new Error(`${w.name}: harness_hash ${hh} != ${HH}`);
+    if (w.ephemeral) { // (fighen-vm) a VM rebuilt every night from a base image with node_modules installed: same package.json + patches?
+        const d = sh(w, `cd ${wdir(w)} && ${envOf(w)} s=$(cat package.json patches/* | sha256sum | cut -c1-16); [ "$(cat "$ARENA_HOME/deps.stamp" 2>/dev/null)" = "$s" ] && echo same || echo "changed $s"`);
+        if (d !== 'same') throw new Error(`${w.name}: package.json / patches changed since its base image (${d}): rebuild the image (red-arena-build.sh on the host)`);
+    }
+}
+// (fighen-vm) an ephemeral worker (a VM deleted every morning, a fresh one from the base image every night) gets the
+// loop's commit again whenever its checkout is not on it, checked before each chunk.
+function ensureCode(w) {
+    if (!w.ephemeral) return;
+    const head = sh(w, `cd ${wdir(w)} && git rev-parse HEAD`, { ok: true, timeout: 30000 });
+    if (head === COMMIT) return;
+    log(`${w.name}: checkout at ${head.slice(0, 7) || '?'} (a fresh VM?): pushing ${COMMIT.slice(0, 7)}`);
+    pushCode(w); stopWorker(w, 'fresh code');
 }
 const cleanCmd = (w) => `cd ${wdir(w)} && ${envOf(w)} tests/arena/worker-clean.sh`;
 function stopWorker(w, why) { log(`${w.name}: stopping arenas (${why})`); try { sh(w, cleanCmd(w), { ok: true, timeout: 120000 }); } catch (e) { log(`${w.name}: clean failed: ${e.message}`); } }
@@ -261,6 +275,7 @@ function gate(w, busy = false) { // busy: a chunk runs there (memory is then the
     if (w.window && !argv['ignore-window'] && !inWindow(w.window)) return { open: false, why: `outside ${w.window}` };
     const n = S.nights[`${w.name}|${night}`];
     if (n?.tripped && w.guard?.latch) return { open: false, why: `guard tripped tonight (${n.tripped}): not restarted until tomorrow night` };
+    if (w.host_gate && !busy) { const h = hostGate(w); if (!h.open) return h; } // before a chunk only: a running chunk finishes
     try {
         if (w.gate === 'idle') {
             const out = sh(w, `ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; pmset -g batt | head -1; memory_pressure | tail -1`, { timeout: 20000 });
@@ -281,6 +296,19 @@ function gate(w, busy = false) { // busy: a chunk runs there (memory is then the
         if (w.min_free_pct && w.gate !== 'idle') { const m = memOf(w); if (!(m.free >= w.min_free_pct)) return { open: false, why: `memory free ${m.free}%` }; }
     } catch (e) { return { open: false, why: 'unreachable' }; }
     return { open: true };
+}
+// (fighen-vm) a VM on a shared host: no new chunk while the HOST's 1-min load average is over host_gate.max_load1 or
+// its MemAvailable under host_gate.min_avail_mb (read over SSH from the Mini: /proc/loadavg, /proc/meminfo).
+function hostGate(w) {
+    const g = w.host_gate;
+    const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', g.ssh, 'cat /proc/loadavg; grep MemAvailable /proc/meminfo'], { encoding: 'utf8', timeout: 30000 });
+    const load = Number((r.stdout || '').split(/\s+/)[0]), avail = Math.round(Number((/MemAvailable:\s+(\d+)/.exec(r.stdout || '') || [])[1]) / 1024);
+    if (r.status !== 0 || !Number.isFinite(load) || !Number.isFinite(avail)) return { open: false, why: `host ${g.ssh} not read` };
+    w.host_seen = { load, avail_mb: avail };
+    const why = [];
+    if (g.max_load1 !== undefined && load > g.max_load1) why.push(`host load ${load} > ${g.max_load1}`);
+    if (g.min_avail_mb !== undefined && avail < g.min_avail_mb) why.push(`host memory available ${avail} MB < ${g.min_avail_mb}`);
+    return { open: !why.length, why: why.join(', ') };
 }
 function guardEnv(w) {
     const g = w.guard ?? {}, e = [];
@@ -306,7 +334,7 @@ function startChunk(w, b, stage, c) {
     // the Mini's night: its swap baseline, taken before its first arena of the night
     if (w.guard?.swap_mb) { const k = `${w.name}|${nightKey()}`; S.nights[k] ??= {}; if (S.nights[k].swap_base === undefined) S.nights[k].swap_base = memOf(w).swap; }
     const bulk = `${nodeOf(w)} "$PWD/tests/arena/bulk.js" --batch ${b} --stage ${stage} --only-file ${f} --workers ${w.arenas} --first-slot ${w.first_slot ?? 1} ` +
-        `--time-scale ${time_scale} --seed-set ${seedSet}${stage === 'full' ? ` --repeats ${FULL_REPEATS}` : ''} --plan-size ${planSize}${TEST ? ' --kind test' : ''}`;
+        `--time-scale ${w.time_scale ?? time_scale} --seed-set ${seedSet}${stage === 'full' ? ` --repeats ${FULL_REPEATS}` : ''} --plan-size ${planSize}${TEST ? ' --kind test' : ''}`;
     sh(w, `cd ${wdir(w)} && ${envOf(w)} mkdir -p ${rel} && printf '%s\\n' ${ids} > ${f} && rm -f "$ARENA_HOME/guard-trip.json" && ` +
         `(tests/arena/server.sh status | grep -q '^running' || tests/arena/server.sh start >> ${rel}/loop-${w.name}.log 2>&1) && ` +
         `(nohup ${bulk} >> ${rel}/loop-${w.name}.log 2>&1 & echo $! > "$ARENA_HOME/loop-bulk.pid") && sleep 1 && ` +
@@ -550,7 +578,7 @@ while (!stopping) {
             const nx = nextChunk(w);
             if (!nx) { if (w.server_up && Date.now() - (w.idle_since ??= Date.now()) > 10 * 60000) { stopWorker(w, 'nothing to run'); w.server_up = false; } continue; }
             const [b, stage, c] = nx;
-            try { startChunk(w, b, stage, c); w.server_up = true; w.idle_since = null; w.fails = 0; S.start_fails = 0; }
+            try { ensureCode(w); startChunk(w, b, stage, c); w.server_up = true; w.idle_since = null; w.fails = 0; S.start_fails = 0; }
             catch (e) {
                 c.state = 'queued'; w.fails = (w.fails ?? 0) + 1; S.start_fails = (S.start_fails ?? 0) + 1;
                 log(`${w.name}: start failed (${w.fails}): ${e.message.split('\n')[0]}`); stopWorker(w, 'start failed');

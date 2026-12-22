@@ -13,6 +13,11 @@
     "env": { "ARENA_JAVA": "$HOME/red-arena/jdk/jdk-21.0.13.1+2/Contents/Home/bin/java", "ARENA_NODE": "$HOME/red-arena/node/node-v22.24.0-darwin-arm64/bin/node" },
     "guard": { "min_free_pct": 30, "swap_mb": 1024 },
     "_why": "Talon's laptop: overnight, AC, idle > 10 min, max 3 arenas; portable Node 22 + Temurin 21 under ~/red-arena, no Homebrew (a brew install broke his node 26 on 2026-12-21)." },
+  { "name": "fighen-vm", "ssh": "arena-fighen", "dir": "red-arena/mindcraft", "home": "~/red-arena", "arenas": 7, "time_scale": 5, "gate": "always", "window": "21:00-05:45", "coord": false, "ephemeral": true,
+    "node": "/usr/local/bin/node",
+    "env": { "ARENA_JAVA": "/usr/local/bin/java", "ARENA_NODE": "/usr/local/bin/node", "ARENA_HEAP": "3G" },
+    "host_gate": { "ssh": "fighen", "max_load1": 12, "min_avail_mb": 6144 },
+    "_why": "Talon 2026-12-21 8:57 PM: an LXD VM on the shared Linux box fighen (8 vCPU, 12 GB, Ubuntu 24.04, Node 22.24 + Temurin 21, no internet), there only 21:00-06:00 Phoenix: host timers red-arena-up / red-arena-down launch it fresh from image red-arena-base and delete it every morning. Window ends 05:45 so the 06:00 wipe cuts nothing (a cut chunk goes back to the queue); a fresh VM gets the loop's commit before its first chunk (ephemeral). time_scale 5, not 10: 70 paired reference trials at 10x scored 0.332 vs mbp-boss 0.549 (RED's bots fall behind on this CPU), at 5x 0.552 vs 0.549 (diff +0.004, CI -0.07..+0.08); 7 arenas at 5x ~970 fights/h, VM memory peak ~5 GB. No new chunk while fighen's load1 > 12 or MemAvailable < 6 GB. Setup: fighen:~/red-arena/vm/ (README)." },
   { "name": "fighen-mac", "ssh": "fighen-mac", "dir": "red-arena/mindcraft", "home": "~/red-arena", "arenas": 6, "gate": "always", "disabled": true, "why_disabled": "not a worker (Talon 2026-12-21)" }
  ]
 }

@@ -196,6 +196,12 @@ and the weighted difference is positive. The exam seed set is never run or read.
 Workers (`workers.json`): mbp-boss (always, 6 arenas, prefers full chunks), mini (local, `~/red/arena-worker`,
 22:30-06:30 only, 2 arenas, server 46590 / RCON 46600, slots 41-42; start only with memory free >= 40%), mbp14
 (`~/red-arena`, portable Node 22 + Temurin 21, no Homebrew; 22:30-06:30, on AC, no input for 10 min, 3 arenas).
+fighen-vm (an LXD VM on the shared Linux box fighen, SSH alias `arena-fighen` via ProxyJump fighen, 10.213.47.10 on lxdbr0, no
+internet; the host's systemd timers `red-arena-up.timer` 21:00 / `red-arena-down.timer` 06:00 America/Phoenix launch it fresh
+from image `red-arena-base` and delete it; window 21:00-05:45, 7 arenas at **time scale 5** (`time_scale` per worker: at 10x
+its bots fall behind and score 0.22 low against mbp-boss on the same seeds); `host_gate`: no new chunk while fighen's load1 > 12
+or MemAvailable < 6 GB; `ephemeral`: the loop pushes its commit again when the fresh VM's checkout is not on it, and refuses the
+VM if package.json / patches changed since the image (rebuild it). Host files: fighen:~/red-arena/vm/README.)
 `worker-guard.sh` runs beside each worker's server and stops its arenas itself (`worker-clean.sh`: only that
 worker's arena processes, by path / pid file / cwd) on: memory free < 30% or swap +512 MB over the night's start
 (mini: then off for the rest of the night), any input or battery (mbp14), the end of the window, or no chunk for
