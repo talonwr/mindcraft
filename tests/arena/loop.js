@@ -613,7 +613,7 @@ function takeSlates() {
         ledger({ event: 'slate', slate: id, batches: made, fulls: sl.fulls ?? [], problems });
         event({ event: 'slate-accepted', slate: id, batches: made, fulls: sl.fulls ?? [], problems });
         log(`slate ${id}: ${made.length} setups queued${problems.length ? `, ${problems.length} problems` : ''}`);
-        if (!made.length) event({ event: 'slate-done', slate: id, results: [], problems });
+        // a slate with no setups (only cancels or fulls) wakes no one: nothing new was learned
     }
 }
 function slatesDone() {
