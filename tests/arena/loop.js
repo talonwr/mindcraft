@@ -74,8 +74,8 @@ const envOf = (w) => Object.entries({ ARENA_HOME: w.home, ...(w.env ?? {}) }).ma
 function sh(w, cmd, { timeout = 60000, ok = false, input } = {}) {
     const full = `${PATHX} ${cmd}`;
     const r = w.local
-        ? spawnSync('/bin/bash', ['-c', `cd "$HOME" && ${full}`], { encoding: 'utf8', timeout, input })
-        : spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', w.ssh, full], { encoding: 'utf8', timeout, input });
+        ? spawnSync('/bin/bash', ['-c', `cd "$HOME" && ${full}`], { encoding: 'utf8', timeout, input, maxBuffer: 512 * 1024 * 1024 })
+        : spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', w.ssh, full], { encoding: 'utf8', timeout, input, maxBuffer: 512 * 1024 * 1024 });
     if (r.status !== 0 && !ok) throw new Error(`${w.name}: ${cmd.slice(0, 100)}: ${(r.stderr || '').trim().slice(0, 300) || r.error || `exit ${r.status}`}`);
     return (r.stdout || '').trim();
 }
@@ -353,26 +353,31 @@ const bulkAlive = (w) => sh(w, `${envOf(w)} [ -f "$ARENA_HOME/loop-bulk.pid" ] &
 const tripOf = (w) => { try { const t = sh(w, `${envOf(w)} cat "$ARENA_HOME/guard-trip.json" 2>/dev/null || true`, { timeout: 20000 }); return t ? JSON.parse(t) : null; } catch { return null; } };
 
 // ---------------- results: pull, merge into the primary, score ----------------
+// a line is one fight: when it ended, which trial, which arena (the same trial and seed may run on two machines, and
+// the primary's copy holds every worker's lines); each line is stamped with the worker that ran it
+const lineId = (r) => `${r.at}|${r.trial_id}|${r.slot}`;
 const lineKey = (r) => `${r.trial_id}|${r.seed}|${r.repeat}`;
+const workerOf = (r) => r.worker ?? PRIMARY?.name ?? 'primary';
 function merge(b) {
     const B = S.batches[b], union = new Map();
-    for (const l of readLines(localRes(b))) union.set(lineKey(l), l);
+    for (const l of readLines(localRes(b))) union.set(lineId(l), l);
     const perWorker = {};
-    for (const wn of [...new Set([...(B.workers ?? []), ...(PRIMARY ? [PRIMARY.name] : [])])]) {
+    const order = [...new Set([...(B.workers ?? []), ...(PRIMARY ? [PRIMARY.name] : [])])].sort((x, y) => (x === PRIMARY?.name) - (y === PRIMARY?.name)); // the primary last: its copy has the others' lines too
+    for (const wn of order) {
         const w = CFG.workers.find(x => x.name === wn); if (!w) continue;
         const local = path.join(STATE_DIR, 'pull', wn, `${b}.jsonl`);
         if (w !== PRIMARY && !(B.workers ?? []).includes(wn)) continue;
         if (!rsyncFrom(w, `${resDir(w, b)}/trials.jsonl`, local)) continue;
         const ls = readLines(local); perWorker[wn] = ls;
-        for (const l of ls) if (!union.has(lineKey(l))) union.set(lineKey(l), l);
+        for (const l of ls) if (!union.has(lineId(l))) union.set(lineId(l), { ...l, worker: l.worker ?? wn });
     }
     const all = [...union.values()];
     S.counts ??= {}; S.counts[b] = all.filter(l => screenSeeds.has(l.seed) || fullSeeds.has(l.seed)).length;
     mkdirSync(path.dirname(localRes(b)), { recursive: true });
     writeFileSync(localRes(b), all.map(l => JSON.stringify(l)).join('\n') + (all.length ? '\n' : ''));
     if (PRIMARY && all.length) { // the dashboard reads the primary's copy: add what it lacks, one write a line
-        const have = new Set((perWorker[PRIMARY.name] ?? []).map(lineKey));
-        const add = all.filter(l => !have.has(lineKey(l)));
+        const have = new Set((perWorker[PRIMARY.name] ?? []).map(lineId));
+        const add = all.filter(l => !have.has(lineId(l)));
         if (add.length) {
             sh(PRIMARY, `mkdir -p ${resDir(PRIMARY, b)} && while IFS= read -r l; do printf '%s\\n' "$l" >> ${resDir(PRIMARY, b)}/trials.jsonl; done`, { input: add.map(l => JSON.stringify(l)).join('\n') + '\n', timeout: 300000 });
         }
@@ -399,18 +404,71 @@ function primaryMeta(b, extra = {}) {
 const screenSeeds = new Set(SCREEN_IDS.map(id => seedOf(SCREEN_SEED_SET, id, 0)));
 const fullSeeds = new Set(FULL_IDS.flatMap(id => [...Array(FULL_REPEATS).keys()].map(r => seedOf(FULL_SEED_SET, id, r))));
 const T975 = (df) => df >= 120 ? 1.98 : df >= 60 ? 2.0 : df >= 30 ? 2.04 : df >= 20 ? 2.09 : df >= 10 ? 2.23 : df >= 5 ? 2.57 : df >= 2 ? 4.3 : 12.7; // as score.js
+// Seed for seed AND machine for machine: a candidate's fight counts only against the incumbent's same fight (trial,
+// seed, repeat) on the same worker. Machines score differently on the same fights (2026-12-22: fighen-vm, fighen-mac
+// and mbp14 0.03-0.09 under mbp-boss), so comparing across them leans against whatever ran on the slower ones.
+// A batch's lines are its own plus its extras' (the same settings re-run on another worker: makeExtra).
+const srcOf = (b) => [b, ...(S.batches[b]?.extras ?? [])];
+const linesOf = (b) => srcOf(b).flatMap(x => readLines(localRes(x)));
 function paired(candBatch, incBatch, seeds) {
-    const pick = (b) => trialScores(readLines(localRes(b)).filter(l => seeds.has(l.seed)), NS);
-    const A = pick(candBatch), Bm = pick(incBatch);
-    const ids = [...A.keys()].filter(id => Bm.has(id));
-    const d = ids.map(id => A.get(id) - Bm.get(id)), n = d.length;
+    const inc = new Map();
+    for (const l of linesOf(incBatch)) {
+        if (!seeds.has(l.seed)) continue; const s = trialScore(l, NS); if (s === null) continue;
+        const k = `${lineKey(l)}|${workerOf(l)}`; if (!inc.has(k)) inc.set(k, []); inc.get(k).push(s);
+    }
+    const A = new Map(), Bm = new Map(); // trial_id -> [sum, n] over the matched fights
+    for (const l of linesOf(candBatch)) {
+        if (!seeds.has(l.seed)) continue; const s = trialScore(l, NS); if (s === null) continue;
+        const m = inc.get(`${lineKey(l)}|${workerOf(l)}`); if (!m) continue;
+        const a = A.get(l.trial_id) ?? [0, 0], bb = Bm.get(l.trial_id) ?? [0, 0];
+        a[0] += s; a[1]++; bb[0] += m.reduce((x, y) => x + y, 0) / m.length; bb[1]++;
+        A.set(l.trial_id, a); Bm.set(l.trial_id, bb);
+    }
+    const ids = [...A.keys()];
+    const mA = (id) => A.get(id)[0] / A.get(id)[1], mB = (id) => Bm.get(id)[0] / Bm.get(id)[1];
+    const d = ids.map(id => mA(id) - mB(id)), n = d.length;
     if (!n) return { n: 0, mean: 0, wmean: 0, ci: [0, 0], cand: null, inc: null };
     const mean = d.reduce((x, y) => x + y, 0) / n;
     const sd = n > 1 ? Math.sqrt(d.reduce((x, y) => x + (y - mean) ** 2, 0) / (n - 1)) : 0, half = T975(n - 1) * sd / Math.sqrt(n);
-    let sw = 0, swd = 0, sa = 0, sb = 0; ids.forEach((id, i) => { const w = weight(id); sw += w; swd += w * d[i]; sa += w * A.get(id); sb += w * Bm.get(id); });
+    let sw = 0, swd = 0, sa = 0, sb = 0; ids.forEach((id, i) => { const w = weight(id); sw += w; swd += w * d[i]; sa += w * mA(id); sb += w * mB(id); });
     const worse = ids.map((id, i) => ({ id, d: +d[i].toFixed(3) })).filter(x => x.d < 0).sort((a, b) => a.d - b.d).slice(0, 10);
     return { n, mean: +mean.toFixed(4), ci: [+(mean - half).toFixed(4), +(mean + half).toFixed(4)], wmean: +(swd / sw).toFixed(4), cand: +(sa / sw).toFixed(4), inc: +(sb / sw).toFixed(4), worse };
 }
+// ---------------- extras: the same settings re-run on one worker, so comparisons can match machines ----------------
+// Fulls run only on the "fulls" workers (workers.json; mbp-boss), so every full pairs with the reference's and the
+// incumbent's fights on that same machine; a full that ran partly elsewhere (before 2026-12-22) gets those trials again
+// there. The incumbent's screen is run on every worker, so a candidate's screen fight on any machine has its match.
+const FULL_W = CFG.workers.filter(w => w.fulls && !w.disabled).map(w => w.name);
+const fullOK = (w) => !FULL_W.length || FULL_W.includes(w.name);
+function makeExtra(owner, stage, wn, ids) {
+    const O = S.batches[owner]; O.extras ??= [];
+    const xid = `${owner}-x${O.extras.length + 1}`;
+    writeBatch(xid, O.settings, owner, `extra: ${owner}'s settings, its ${stage} fights on ${wn} (machine-matched comparisons)`, { how: 'extra', extra_of: owner, only: wn });
+    S.batches[xid] = { id: xid, extra_of: owner, only: wn, xstage: stage, parent: owner, settings: O.settings, diff: [], diff_text: `extra: ${owner} ${stage} on ${wn}`,
+        how: 'extra', status: 'extra-running', created: now(), stages: { [stage]: { chunks: chunksOf(ids, argv[stage === 'full' ? 'full-chunk' : 'screen-chunk']) } } };
+    O.extras.push(xid);
+    ledger({ event: 'extra', batch: xid, of: owner, stage, worker: wn, trials: ids.length });
+    log(`${xid}: ${owner}'s ${stage} on ${wn} (${ids.length} trials)`);
+}
+// true when the owner has every expected fight of the stage on each of the workers; else starts (at most 2) extras
+function covered(owner, stage, workers) {
+    const O = S.batches[owner]; if (!O?.settings) return true;
+    O.gaveup ??= {};
+    let ok = true; const lines = linesOf(owner), exp = expectedKeys(stage);
+    for (const wn of workers) {
+        if (O.gaveup[`${stage}|${wn}`]) continue;
+        const mine = (O.extras ?? []).map(x => S.batches[x]).filter(x => x && x.only === wn && x.xstage === stage);
+        if (mine.some(x => x.status === 'extra-running')) { ok = false; continue; }
+        const have = new Set(lines.filter(l => workerOf(l) === wn).map(lineKey));
+        const miss = [...new Set(exp.filter(k => !have.has(k)).map(k => k.split('|').slice(0, 5).join('|')))];
+        if (!miss.length) continue;
+        if (mine.length >= 2) { O.gaveup[`${stage}|${wn}`] = true; log(`${owner}: ${miss.length} ${stage} trials still missing on ${wn} after 2 extras: compared without them`); continue; }
+        makeExtra(owner, stage, wn, miss); ok = false;
+    }
+    return ok;
+}
+const incOf = (stage) => stage === 'screen' ? S.incumbent.screen_batch : S.incumbent.full_batch;
+const incPending = (stage, workers) => (S.batches[incOf(stage)]?.extras ?? []).some(x => S.batches[x]?.status === 'extra-running' && (!workers || workers.includes(S.batches[x].only)));
 function scoreJs(b, vs) { // score.js's own view, for the ledger (it reads every line of the batch: screen + full)
     const r = spawnSync(process.execPath, [path.join(here, 'score.js'), '--batch', b, '--vs', vs, '--json'], { encoding: 'utf8', timeout: 120000 });
     try { const j = JSON.parse(r.stdout); return { score: j.score, vs_score: j.vs_score, paired: j.paired, mean_diff: j.mean_diff, ci95: j.ci95 }; } catch { return null; }
@@ -429,6 +487,7 @@ function stageComplete(b, stage) {
         if (again.length) { for (const c of again) { c.state = 'queued'; c.round++; } log(`${b} ${stage}: ${missing.length} fights missing, ${again.length} chunks again`); return false; }
     }
     st.missing = missing.length;
+    if (stage === 'full' && FULL_W.length && !covered(b, 'full', FULL_W)) return false; // its fights on the fulls machines
     return true;
 }
 function evaluate(b, stage) {
@@ -482,13 +541,16 @@ function topUp(openScreeners) {
     }
 }
 function nextChunk(w) {
-    const screens = [], fulls = [];
+    const screens = [], fulls = [], extras = [];
     for (const B of Object.values(S.batches)) {
+        if (B.extra_of) { if (B.status === 'extra-running' && B.only === w.name) for (const [stage, st] of Object.entries(B.stages)) for (const c of st.chunks) if (c.state === 'queued') extras.push([B.id, stage, c]); continue; }
         if (['screen-queued', 'screening'].includes(B.status)) for (const c of B.stages.screen.chunks) if (c.state === 'queued') screens.push([B.id, 'screen', c]);
         if (['full-queued', 'full-running'].includes(B.status)) for (const c of B.stages.full.chunks) if (c.state === 'queued') fulls.push([B.id, 'full', c]);
     }
     screens.sort((a, b) => (S.batches[b[0]].baseline ? 1 : 0) - (S.batches[a[0]].baseline ? 1 : 0)); // the baseline first
     const fullFirst = w.prefer === 'full' && !screens.some(s => S.batches[s[0]].baseline);
+    if (extras.length) return extras[0]; // a worker's own extras first: comparisons wait on them
+    if (!fullOK(w)) fulls.length = 0;
     return (fullFirst ? fulls[0] ?? screens[0] : screens[0] ?? fulls[0]) ?? null;
 }
 
@@ -607,17 +669,21 @@ while (!stopping) {
             merge(b);
             for (const st of Object.values(S.batches[b].stages)) for (const c of st.chunks) if (c.state === 'done') c.merged = true;
         }
+        // the incumbent's screen on every worker, its full on the fulls workers (extras for what is missing)
+        { const I = S.batches[S.incumbent.screen_batch]; if (I && !['screen-queued', 'screening'].includes(I.status)) covered(I.id, 'screen', live.map(w => w.name)); }
+        if (FULL_W.length) covered(S.incumbent.full_batch, 'full', FULL_W);
         for (const B of Object.values(S.batches)) {
             const incScreen = S.batches[S.incumbent.screen_batch];
             const baselineReady = !incScreen || incScreen.id === B.id || !['screen-queued', 'screening'].includes(incScreen.status);
-            if (B.status === 'screening' && baselineReady && stageComplete(B.id, 'screen')) evaluate(B.id, 'screen');
-            if (B.status === 'full-running' && stageComplete(B.id, 'full')) evaluate(B.id, 'full');
+            if (B.extra_of) { if (B.status === 'extra-running' && Object.values(B.stages).every(st => st.chunks.every(c => c.state === 'done' && c.merged))) { B.status = 'extra-done'; ledger({ event: 'extra-done', batch: B.id }); log(`${B.id}: done`); } continue; }
+            if (B.status === 'screening' && baselineReady && !incPending('screen', B.workers) && stageComplete(B.id, 'screen')) evaluate(B.id, 'screen');
+            if (B.status === 'full-running' && !incPending('full') && stageComplete(B.id, 'full')) evaluate(B.id, 'full');
         }
         // progress: fights merged over all batches the loop has run
         total = Object.values(S.counts ?? {}).reduce((a, b) => a + b, 0);
         if (lastTotal === null || total > lastTotal) { if (lastTotal !== null) S.last_progress = Date.now(); lastTotal = total; }
         hist.push([Date.now(), total]); while (hist.length && hist[0][0] < Date.now() - 3600000) hist.shift();
-        const wantWork = Object.values(S.batches).some(B => ['screen-queued', 'screening', 'full-queued', 'full-running', 'waiting'].includes(B.status));
+        const wantWork = Object.values(S.batches).some(B => ['screen-queued', 'screening', 'full-queued', 'full-running', 'waiting', 'extra-running'].includes(B.status));
         if (!running.size && !wantWork) S.last_progress = Date.now();
         if (Date.now() - S.last_progress > argv['stall-minutes'] * 60000) finish(`no new fight in ${argv['stall-minutes']} min`);
         if ((S.bad_stages ?? 0) >= 3) finish('3 stages in a row failed');

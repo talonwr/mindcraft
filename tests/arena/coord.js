@@ -47,7 +47,7 @@ const PATHX = 'export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH;'; // non-logi
 const nodeOf = (w) => w.node ?? '/opt/homebrew/opt/node@22/bin/node';
 
 function ssh(w, cmd, { timeout = 60000, ok = false } = {}) {
-    const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', w.ssh, `${PATHX} ${cmd}`], { encoding: 'utf8', timeout });
+    const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', w.ssh, `${PATHX} ${cmd}`], { encoding: 'utf8', timeout, maxBuffer: 512 * 1024 * 1024 }); // (the reference's 11 MB trials.jsonl overflowed the 1 MB default: doneIds() undercounted and re-queued finished chunks)
     if (r.status !== 0 && !ok) throw new Error(`${w.name}: ${cmd.slice(0, 80)}: ${r.stderr || r.error}`);
     return (r.stdout || '').trim();
 }
