@@ -14,7 +14,7 @@
 // Also a module: summarize(timelineLines) and keyMoments(...) for lab.js.
 
 import { spawnSync, execFileSync } from 'child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, rmSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { trials, seedOf } from './suite.js';
@@ -189,6 +189,8 @@ async function main() {
     const commit = execFileSync('git', ['rev-parse', opt('commit') ?? 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
     if (spawnSync('git', ['cat-file', '-e', `${commit}:src/agent/timeline.js`], { cwd: repo }).status !== 0) fail(`${commit.slice(0, 7)} has no src/agent/timeline.js (the timeline needs it)`);
     const id = opt('id') ?? `${(batch ?? 'settings').replace(/[^\w.-]/g, '_')}.${trial_id.replace(/\|/g, '_')}.r${rep}.${Date.now().toString(36)}`;
+    // replays older than 3 days go (12-72 MB each)
+    try { const dir = path.join(RES, 'replays'); for (const d of existsSync(dir) ? readdirSync(dir) : []) { const p = path.join(dir, d); if (Date.now() - statSync(p).mtimeMs > 3 * 86400000) rmSync(p, { recursive: true, force: true }); } } catch {}
     const local = path.join(RES, 'replays', id);
 
     // ---- mbp-boss: the smoke checkout, free, on this commit
