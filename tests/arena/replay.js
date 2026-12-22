@@ -159,7 +159,8 @@ function settingsOf(b) {
     if (!s) fail(`no settings for batch ${b} (loop state, results/${b}/meta.json, batches/${b}.json)`);
     return s;
 }
-function linesOfBatch(b) { const S = state(); return [b, ...(S?.batches?.[b]?.extras ?? [])].flatMap(x => readLines(path.join(RES, x, 'trials.jsonl'))); }
+// its own lines, its extras', and (situation groups) those of the batches it reuses (the same settings) and their extras
+function linesOfBatch(b) { const S = state(), own = (x) => [x, ...(S?.batches?.[x]?.extras ?? [])]; return [...new Set([...own(b), ...(S?.batches?.[b]?.reuse ?? []).flatMap(own)])].flatMap(x => readLines(path.join(RES, x, 'trials.jsonl'))); }
 
 async function main() {
     parseArgs();

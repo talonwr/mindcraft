@@ -5,7 +5,11 @@
 // state is results/loop/lab.json. Run from the lab checkout (the loop's): node tests/arena/lab.js <command> [--flags]
 //
 //   status | options | history [--last 30] | results --batch A [--vs B] [--by scenario|env|tier|companion|blocks] [--stage screen|medium|full]
-//   start-test --slate <file|->                         (Tester) queue a slate: results/loop/slates/pending/slate-NNNN.json
+//   start-test --slate <file|-> [--group G]             (Tester) queue a slate for ONE group: results/loop/slates/pending/slate-NNNN.json
+//   bests                                               (Red) each group's best setup and its full-run score (read-only)
+// (groups, Talon 2026-12-22) every climb is per situation group (groups.json, loop.js): status, history, results,
+// options, fights, replay, health and smoke take --group G (one group); status, history and options without it give a
+// short per-group summary. A batch belongs to one group and is judged only on that group's trials.
 //   smoke --worktree <dir> [--settings f] [--fights 10] [--trials id,id]   ~10 real fights on mbp-boss (~/builds/mc-arena-smoke)
 //   submit --worktree <dir> --agent tactician|designer --summary "..."   (checks only; --base <ref> checks against another base than origin/combat-climb)
 //   merge --worktree <dir> --agent <name> [--dry]       rebase onto origin/combat-climb, check again, push to combat-climb
@@ -20,7 +24,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, ren
 import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
-import { trials, seedOf, validateBatch, allOptions, loadOptions, withOptionDefaults, LOCKED, SUITE } from './suite.js';
+import { trials, seedOf, validateBatch, allOptions, loadOptions, withOptionDefaults, LOCKED, SUITE, GROUPS, groupNames, groupOf } from './suite.js';
 import { trialScore, trialScores, NORTH } from './score.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -76,13 +80,41 @@ const refScores = () => _ref ??= trialScores(readLines(trialsFile(REF)), NS);
 const weight = (id) => refScores().has(id) ? Math.max(MINW, 1 - refScores().get(id)) : 1;
 const T975 = (df) => df >= 120 ? 1.98 : df >= 60 ? 2.0 : df >= 30 ? 2.04 : df >= 20 ? 2.09 : df >= 10 ? 2.23 : df >= 5 ? 2.57 : df >= 2 ? 4.3 : 12.7;
 const linesCache = new Map();
-const linesOf = (S, b) => { if (!linesCache.has(b)) linesCache.set(b, [b, ...(S.batches[b]?.extras ?? [])].flatMap(x => readLines(trialsFile(x)))); return linesCache.get(b); };
-function seedSets(S) {
-    const screen = new Set((S.screen_ids ?? []).map(id => seedOf(SCREEN_SEED_SET, id, 0)));
-    const medium = new Set((S.medium_ids ?? []).map(id => seedOf(S.medium_seed_set ?? MEDIUM_SEED_SET, id, 0)));
-    const ids = S.full_ids ?? trials().map(t => t.trial_id);
-    const full = new Set(ids.flatMap(id => [0, 1, 2].slice(0, SUITE.repeats).map(r => seedOf(FULL_SEED_SET, id, r))));
-    return { screen, medium, full };
+// a batch's lines: its own, its extras', and (groups) those of the batches it reuses (the same settings) and their extras
+const ownSrc = (S, b) => [b, ...(S.batches[b]?.extras ?? [])];
+const linesOf = (S, b) => { if (!linesCache.has(b)) linesCache.set(b, [...new Set([...ownSrc(S, b), ...(S.batches[b]?.reuse ?? []).flatMap(r => ownSrc(S, r))])].flatMap(x => readLines(trialsFile(x)))); return linesCache.get(b); };
+// ---------------- (groups) ----------------
+const groupArg = () => argv.group && argv.group !== true ? String(argv.group) : null;
+const aboutOf = (g) => GROUPS.groups.find(x => x.group === g)?.about ?? null;
+let _gids = null;
+const groupIds = (g) => { _gids ??= new Map(); if (!_gids.has(g)) _gids.set(g, trials().map(t => t.trial_id).filter(id => groupOf(id) === g)); return _gids.get(g); };
+function needGroup(S, g) {
+    if (!S.groups) fail('the loop has no groups yet: it splits into them when it next starts');
+    if (!S.groups[g]) fail(`no group ${g}: one of ${Object.keys(S.groups).join(', ')}`);
+    return S.groups[g];
+}
+const groupNamesOf = (S) => S.groups ? Object.keys(S.groups) : [];
+/** The batch's group (its own; an extra's or exam job's owner's), or null (a batch from before the groups). */
+const groupOfBatch = (S, B) => !B ? null : B.group ?? B.xgroup ?? (B.extra_of ? S.batches[B.extra_of]?.group ?? null : null);
+/** The incumbent a group's setups are judged against (none given: the overall one from before the groups). */
+const incOf = (S, g) => g ? needGroup(S, g).incumbent : S.incumbent;
+function seedSets(S, g = null) {
+    const G = g ? needGroup(S, g) : null;
+    const screen = new Set(((G ?? S).screen_ids ?? []).map(id => seedOf(SCREEN_SEED_SET, id, 0)));
+    const medium = new Set(((G ?? S).medium_ids ?? []).map(id => seedOf(S.medium_seed_set ?? MEDIUM_SEED_SET, id, 0)));
+    const ids = G ? (G.full_ids ?? groupIds(g)) : S.full_ids ?? trials().map(t => t.trial_id);
+    const reps = S.test ? 1 : SUITE.repeats;
+    const full = new Set(ids.flatMap(id => [...Array(reps).keys()].map(r => seedOf(FULL_SEED_SET, id, r))));
+    return { screen, medium, full, full_ids: ids };
+}
+/** A batch's own mean score over a group's full trials (per trial mean over its full fights; weighted as everywhere). */
+function fullScoreOf(S, b, g) {
+    const { full } = seedSets(S, g), per = new Map();
+    for (const l of linesOf(S, b)) { if (!full.has(l.seed)) continue; const s = trialScore(l, NS); if (s === null) continue; const a = per.get(l.trial_id) ?? [0, 0]; a[0] += s; a[1]++; per.set(l.trial_id, a); }
+    const ids = [...per.keys()]; if (!ids.length) return { trials: 0, fights: 0, mean: null, weighted: null };
+    const v = ids.map(id => per.get(id)[0] / per.get(id)[1]);
+    let sw = 0, sws = 0; ids.forEach((id, i) => { const w = weight(id); sw += w; sws += w * v[i]; });
+    return { trials: ids.length, fights: [...per.values()].reduce((n, a) => n + a[1], 0), mean: r4(v.reduce((a, x) => a + x, 0) / ids.length), weighted: r4(sws / sw) };
 }
 /** trial_id -> {a, b} mean scores over the machine-matched fights (a fight only against the other's same trial, seed, repeat on the same worker). */
 function pairedTrials(S, a, b, seeds) {
@@ -115,15 +147,15 @@ const GROUP = { scenario: 0, tier: 1, env: 2, blocks: 3, companion: 4 };
 // ---------------- batches: what moved, how it did ----------------
 function optionList() { return allOptions({ examples: true }).map(o => ({ ...o, key: o.path.join('.') })); }
 function movedIn(B, o) { const v = getp(B.settings, o.path); return v !== undefined && JSON.stringify(v) !== JSON.stringify(o.default); }
-const realBatches = (S) => Object.values(S.batches).filter(B => !B.extra_of && !B.baseline && B.settings);
+const realBatches = (S, g = null) => Object.values(S.batches).filter(B => !B.extra_of && !B.baseline && B.settings && (!g || B.group === g));
 // the exam is the lab manager's: its jobs and events stay out of everything the Tester reads
 const examJob = (B) => !!B && (!!B.exam_of || B.xstage === 'exam' || !!B.status?.startsWith('exam-'));
 const hideExam = (e) => !/^exam/.test(String(e.event ?? ''));
-const incMedium = (S) => S.incumbent.screen_batch; // loop.js incOf('medium')
+const incMedium = (S, g = null) => incOf(S, g).screen_batch; // loop.js incOf('medium', g)
 const howOf = (B) => B.extra_of ? 'extra' : B.filler ? 'filler' : String(B.how ?? '').split(' ')[0] || null; // tester | filler | coordinate | random | baseline | extra
 const screenDone = (B) => !!B.screen && !['screen-queued', 'screening'].includes(B.status);
-function triedOf(S, o) {
-    const moved = realBatches(S).filter(B => movedIn(B, o));
+function triedOf(S, o, g = null) {
+    const moved = realBatches(S, g).filter(B => movedIn(B, o));
     const screened = moved.filter(screenDone), fulled = moved.filter(B => B.full);
     const bs = screened.sort((x, y) => (y.screen.wmean ?? -9) - (x.screen.wmean ?? -9))[0];
     const bf = fulled.sort((x, y) => (y.full.wmean ?? -9) - (x.full.wmean ?? -9))[0];
@@ -160,39 +192,71 @@ function slatesPending() { const d = path.join(SLATES, 'pending'); return exists
 const C = {};
 
 C.status = () => {
-    const S = STATE(), L = LAB();
-    const inc = S.incumbent, IB = S.batches[inc.id];
-    const q = (statuses, stage) => { const bs = Object.values(S.batches).filter(B => statuses.includes(B.status)); return { batches: bs.length, ids: bs.map(B => B.id), chunks_queued: bs.reduce((n, B) => n + (B.stages[stage]?.chunks.filter(c => c.state === 'queued').length ?? 0), 0) }; };
+    const S = STATE(), L = LAB(), g = groupArg();
+    if (g) needGroup(S, g);
+    const inG = (B) => !g || groupOfBatch(S, B) === g;
+    const q = (statuses, stage) => { const bs = Object.values(S.batches).filter(B => statuses.includes(B.status) && inG(B)); return { batches: bs.length, ids: bs.map(B => B.id), chunks_queued: bs.reduce((n, B) => n + (B.stages[stage]?.chunks.filter(c => c.state === 'queued').length ?? 0), 0) }; };
     const running = [];
-    for (const B of Object.values(S.batches)) if (!examJob(B)) for (const [stage, st] of Object.entries(B.stages)) for (const c of st.chunks) if (c.state === 'running')
-        running.push({ batch: B.id, stage, chunk: c.n, worker: c.worker, trials: c.ids.length, started: c.started, minutes: Math.round((Date.now() - Date.parse(c.started)) / 60000) });
-    const slim = (e) => { const { worse, screen_ids, regressions, ...rest } = e; if (Array.isArray(rest.diff)) rest.diff = rest.diff.map(d => `${d.knob} ${d.from} -> ${d.to}`).join('; '); return rest; };
-    const ev = (existsSync(EVENTS) ? readLines(EVENTS) : readLines(LEDGER)).filter(hideExam).slice(-20).map(slim);
+    for (const B of Object.values(S.batches)) if (!examJob(B) && inG(B)) for (const [stage, st] of Object.entries(B.stages)) for (const c of st.chunks) if (c.state === 'running')
+        running.push({ batch: B.id, group: groupOfBatch(S, B), stage, chunk: c.n, worker: c.worker, trials: c.ids.length, started: c.started, minutes: Math.round((Date.now() - Date.parse(c.started)) / 60000) });
+    const slim = (e) => { const { worse, screen_ids, regressions, ...rest } = e; if (Array.isArray(rest.diff)) rest.diff = rest.diff.map(d => `${d.knob} ${d.from} -> ${d.to}`).join('; '); if (Array.isArray(rest.results) && rest.results.length > 8) rest.results = `${rest.results.length} setups`; return rest; };
+    const ev = (existsSync(EVENTS) ? readLines(EVENTS) : readLines(LEDGER)).filter(hideExam).filter(e => !g || e.group === g || e.group === undefined && e.event === 'groups').slice(g ? -20 : -10).map(slim);
     const opts = loadOptions();
     const pieces = opts.pieces.map(p => ({ piece: p.piece, by: p.by, options: p.options, status: L.pieces[p.piece]?.status ?? 'in the code', example: p.example || undefined }));
     for (const [id, p] of Object.entries(L.pieces)) if (!pieces.some(x => x.piece === id)) pieces.push({ piece: id, by: p.agent, options: p.options, status: p.status });
-    out({ incumbent: { id: inc.id, since: inc.since, screen_batch: inc.screen_batch, medium_batch: incMedium(S), full_batch: inc.full_batch, settings: inc.settings, full: IB?.full ?? null, medium: IB?.medium ?? null, screen: IB?.screen ?? null },
-        stages: { screen: `${(S.screen_ids ?? []).length} trials x 1 (${SCREEN_SEED_SET})`, medium: `${(S.medium_ids ?? []).length} trials x 1 (${S.medium_seed_set ?? MEDIUM_SEED_SET})`, full: `${(S.full_ids ?? trials()).length} trials x ${SUITE.repeats} (${FULL_SEED_SET}, mbp-boss only)` },
-        rate_last_hour: S.rate_last_hour ?? null, loop_stopped: S.stopped ?? null, stop_file: existsSync(STOP_FILE),
+    const common = { rate_last_hour: S.rate_last_hour ?? null, loop_stopped: S.stopped ?? null, stop_file: existsSync(STOP_FILE), running, workers: loopWorkers().workers,
+        recent_events: ev, events_source: existsSync(EVENTS) ? 'events.jsonl' : 'ledger.jsonl (no events.jsonl yet)', pieces, option_file_errors: opts.errors };
+    const pending = slatesPending().map(f => ({ slate: f.replace(/\.json$/, ''), group: readJSON(path.join(SLATES, 'pending', f), {}).group ?? null })).filter(x => !g || x.group === g);
+    if (!g) {
+        if (!S.groups) { // a state from before the groups (the loop splits it when it next starts)
+            const inc = S.incumbent, IB = S.batches[inc.id];
+            return out({ groups: null, note: 'the loop has not split into groups yet', incumbent: { id: inc.id, since: inc.since, settings: inc.settings, full: IB?.full ?? null }, pending_slates: pending.length, ...common });
+        }
+        return out({ groups: groupNamesOf(S).map(x => groupSummary(S, x)), how_to_choose: 'to_gain = what the group\'s best loses per trial x its trials (north-star points); work on one group per slate: lab_status with group for its detail',
+            pending_slates: pending, ...common });
+    }
+    const inc = incOf(S, g), IB = S.batches[inc.id], G = S.groups[g], ss = seedSets(S, g);
+    out({ group: g, about: aboutOf(g), standing: groupSummary(S, g),
+        incumbent: { id: inc.id, since: inc.since, was: inc.was ?? null, screen_batch: inc.screen_batch, medium_batch: incMedium(S, g), full_batch: inc.full_batch, settings: inc.settings, full: IB?.full ?? null, medium: IB?.medium ?? null, screen: IB?.screen ?? null },
+        stages: { screen: `${(G.screen_ids ?? []).length} trials x 1 (${SCREEN_SEED_SET}): the group's hardest`, medium: `${(G.medium_ids ?? []).length} trials x 1 (${S.medium_seed_set ?? MEDIUM_SEED_SET})`, full: `${ss.full_ids.length} trials x ${S.test ? 1 : SUITE.repeats} (${FULL_SEED_SET}, mbp-boss only)` },
+        filler_search: { sigma: G.opt?.sigma ?? null },
         queue: { screen: q(['screen-queued', 'screening'], 'screen'), medium: q(['medium-queued', 'medium-running'], 'medium'), full: q(['full-queued', 'full-running'], 'full'),
-            waiting_for_medium: Object.values(S.batches).filter(B => B.status === 'waiting').map(B => B.id), waiting_for_full: Object.values(S.batches).filter(B => B.status === 'waiting-full').map(B => B.id),
-            extras: Object.values(S.batches).filter(B => B.status === 'extra-running').map(B => B.id) },
-        running, workers: loopWorkers().workers, recent_events: ev, events_source: existsSync(EVENTS) ? 'events.jsonl' : 'ledger.jsonl (no events.jsonl yet)',
-        pending_slates: slatesPending().length, pieces, option_file_errors: opts.errors });
+            waiting_for_medium: Object.values(S.batches).filter(B => B.status === 'waiting' && inG(B)).map(B => B.id), waiting_for_full: Object.values(S.batches).filter(B => B.status === 'waiting-full' && inG(B)).map(B => B.id),
+            extras: Object.values(S.batches).filter(B => B.status === 'extra-running' && !examJob(B) && (B.xgroup === g || groupOfBatch(S, B) === g)).map(B => B.id) },
+        pending_slates: pending, ...common });
 };
+/** One group in a few numbers: its best, its full-run score on the group's trials, what it loses, its queue, its last full. */
+function groupSummary(S, g) {
+    const inc = incOf(S, g), sc = fullScoreOf(S, inc.full_batch, g), n = groupIds(g).length;
+    const mine = Object.values(S.batches).filter(B => B.group === g && !examJob(B));
+    const cnt = (st) => mine.filter(B => st.includes(B.status)).length;
+    const lastFull = mine.filter(B => B.full).sort((a, b) => Date.parse(b.full_done ?? b.created) - Date.parse(a.full_done ?? a.created))[0];
+    const loss = sc.mean === null ? null : r4(1 - sc.mean);
+    return { group: g, about: aboutOf(g), trials: n, best: inc.id, since: inc.since, best_full_score: sc.mean, best_full_weighted: sc.weighted, scored_trials: sc.trials,
+        loss_per_trial: loss, to_gain: loss === null ? null : +(loss * n).toFixed(1),
+        queue: { screens: cnt(['screen-queued', 'screening']), waiting_medium: cnt(['waiting']), mediums: cnt(['medium-queued', 'medium-running']), waiting_full: cnt(['waiting-full']), fulls: cnt(['full-queued', 'full-running']) },
+        tested: mine.filter(B => B.screen).length, fulls_done: mine.filter(B => B.full).length,
+        last_full: lastFull ? { batch: lastFull.id, mean_diff: lastFull.full.mean, ci95: lastFull.full.ci, weighted_diff: lastFull.full.wmean, n: lastFull.full.n, became_best: lastFull.status === 'incumbent' || lastFull.status === 'was-incumbent' } : null };
+}
 
 C.results = () => {
     const S = STATE(), a = need('batch');
     if ((!S.batches[a] && a !== REF) || examJob(S.batches[a])) fail(`no batch ${a} in the loop's state`);
     const vsArg = argv.vs && argv.vs !== true ? String(argv.vs) : null;
     if (vsArg && ((!S.batches[vsArg] && vsArg !== REF) || examJob(S.batches[vsArg]))) fail(`no batch ${vsArg} in the loop's state`);
+    // (groups) a setup is judged on its own group's trials: the batch's group, or --group for one that has none (the reference, a batch from before the groups)
+    const own = groupOfBatch(S, S.batches[a]), ga = groupArg();
+    if (own && ga && own !== ga) fail(`${a} is a setup of ${own}: it is judged only on that group (leave group out, or give ${own})`);
+    const g = own ?? ga ?? null;
+    if (g) needGroup(S, g); else if (S.groups) fail(`${a} has no group: give group (one of ${groupNamesOf(S).join(', ')})`);
+    if (vsArg && g && groupOfBatch(S, S.batches[vsArg]) && groupOfBatch(S, S.batches[vsArg]) !== g) fail(`${vsArg} is a setup of ${groupOfBatch(S, S.batches[vsArg])}, not ${g}: compare setups of the same group`);
     const by = argv.by && argv.by !== true ? String(argv.by) : null;
     if (by && !(by in GROUP)) fail(`--by: one of ${Object.keys(GROUP).join(', ')}`);
     const only = argv.stage && argv.stage !== true ? String(argv.stage) : null;
     if (only && !STAGES.includes(only)) fail(`--stage: one of ${STAGES.join(', ')}`);
-    const seeds = seedSets(S), stages = {};
+    const seeds = seedSets(S, g), stages = {}, inc = incOf(S, g);
     for (const stage of only ? [only] : STAGES) {
-        const vs = vsArg ?? (stage === 'full' ? S.incumbent.full_batch : stage === 'medium' ? incMedium(S) : S.incumbent.screen_batch);
+        const vs = vsArg ?? (stage === 'full' ? inc.full_batch : stage === 'medium' ? incMedium(S, g) : inc.screen_batch);
         if (vs === a) continue;
         const pairs = pairedTrials(S, a, vs, seeds[stage]); const ids = [...pairs.keys()];
         if (!ids.length) {
@@ -204,39 +268,59 @@ C.results = () => {
         const r = { vs, ...summarize(pairs, ids),
             worst: ids.map(id => ({ trial_id: id, score: r4(pairs.get(id).a), vs_score: r4(pairs.get(id).b), diff: r4(pairs.get(id).a - pairs.get(id).b) })).sort((x, y) => x.diff - y.diff).slice(0, 10) };
         if (by) {
-            const g = new Map(); for (const id of ids) { const k = id.split('|')[GROUP[by]]; g.set(k, [...(g.get(k) ?? []), id]); }
-            r.groups = Object.fromEntries([...g].sort().map(([k, v]) => [k, summarize(pairs, v)]));
+            const gr = new Map(); for (const id of ids) { const k = id.split('|')[GROUP[by]]; gr.set(k, [...(gr.get(k) ?? []), id]); }
+            r.groups = Object.fromEntries([...gr].sort().map(([k, v]) => [k, summarize(pairs, v)]));
         }
         stages[stage] = r;
     }
     const B = S.batches[a];
-    out({ batch: a, diff: B?.diff_text ?? null, status: B?.status ?? null, by, stage: only, rule: 'machine-matched: a fight pairs only with the other batch\'s same trial_id + seed + repeat on the same worker; lines include extras; per trial mean over its matched fights',
+    out({ batch: a, group: g, diff: B?.diff_text ?? null, status: B?.status ?? null, by, stage: only, rule: `machine-matched: a fight pairs only with the other batch's same trial_id + seed + repeat on the same worker; lines include extras${B?.reuse ? ` and the fights of ${B.reuse.join(', ')} (the same settings)` : ''}; per trial mean over its matched fights; only ${g ?? 'the'} group's trials`,
         stages, note: Object.keys(stages).length ? undefined : 'no machine-matched fights in common' });
 };
 
 C.options = () => {
-    const S = STATE(), opts = loadOptions();
-    const list = optionList().map(o => { const t = triedOf(S, o); return { path: o.key, type: o.type, ...(o.enum ? { enum: o.enum } : {}), ...(o.min !== undefined ? { min: o.min, max: o.max } : {}),
-        default: o.default, description: o.description, origin: o.origin, new: t.batches === 0, tried: t }; });
-    out({ options: list, count: list.length, option_file_errors: opts.errors });
+    const S = STATE(), opts = loadOptions(), g = groupArg();
+    if (g) needGroup(S, g);
+    const list = optionList().map(o => {
+        const t = triedOf(S, o, g);
+        const by = g || !S.groups ? undefined : Object.fromEntries(groupNamesOf(S).map(x => [x, realBatches(S, x).filter(B => movedIn(B, o)).length]));
+        return { path: o.key, type: o.type, ...(o.enum ? { enum: o.enum } : {}), ...(o.min !== undefined ? { min: o.min, max: o.max } : {}),
+            default: o.default, description: o.description, origin: o.origin, new: triedOf(S, o).batches === 0, tried: t, ...(by ? { batches_by_group: by } : {}) };
+    });
+    out({ group: g, options: list, count: list.length, option_file_errors: opts.errors, note: g ? `tried: in ${g} only` : 'tried: over every group (lab_options with group for one)' });
 };
 
 C.history = () => {
-    const S = STATE(), n = Number(argv.last ?? 30);
-    const bs = Object.values(S.batches).filter(B => !examJob(B)).sort((x, y) => Date.parse(x.created) - Date.parse(y.created)).slice(-n);
-    out({ batches: bs.map(B => ({ id: B.id, created: B.created, how: howOf(B), why: B.why ?? null, slate: B.slate ?? null, parent: B.parent, diff: B.diff_text || null, status: B.status,
+    const S = STATE(), n = Number(argv.last ?? 30), g = groupArg();
+    if (g) needGroup(S, g);
+    const row = (B) => ({ id: B.id, group: B.group ?? null, created: B.created, how: howOf(B), why: B.why ?? null, slate: B.slate ?? null, parent: B.parent, diff: B.diff_text || null, status: B.status,
         screen: B.screen ? { weighted_diff: B.screen.wmean, mean_diff: B.screen.mean, ci95: B.screen.ci, n: B.screen.n, score: B.screen.cand, vs_score: B.screen.inc, vs: B.screen.vs } : null,
         medium: B.medium ? { weighted_diff: B.medium.wmean, mean_diff: B.medium.mean, ci95: B.medium.ci, n: B.medium.n, score: B.medium.cand, vs_score: B.medium.inc, vs: B.medium.vs, pass: B.medium.pass } : null,
-        full: B.full ? { mean_diff: B.full.mean, ci95: B.full.ci, weighted_diff: B.full.wmean, n: B.full.n, vs: B.full.vs } : null })) });
+        full: B.full ? { mean_diff: B.full.mean, ci95: B.full.ci, weighted_diff: B.full.wmean, n: B.full.n, vs: B.full.vs } : null, ...(B.reuse ? { reuses: B.reuse } : {}) });
+    const all = Object.values(S.batches).filter(B => !examJob(B)).sort((x, y) => Date.parse(x.created) - Date.parse(y.created));
+    if (g) return out({ group: g, batches: all.filter(B => groupOfBatch(S, B) === g).slice(-n).map(row) });
+    if (!S.groups) return out({ batches: all.slice(-n).map(row) });
+    const brief = (B) => ({ id: B.id, how: howOf(B), status: B.status, diff: B.diff_text || null, screen_weighted_diff: B.screen?.wmean ?? null, medium_weighted_diff: B.medium?.wmean ?? null, full_mean_diff: B.full?.mean ?? null, full_ci95: B.full?.ci ?? null });
+    out({ note: 'the last 5 setups of each group; lab_history with group for one group\'s full history', groups: Object.fromEntries(groupNamesOf(S).map(x => {
+        const mine = all.filter(B => B.group === x);
+        return [x, { setups: mine.length, screened: mine.filter(B => B.screen).length, fulls: mine.filter(B => B.full).length, last: mine.slice(-5).map(brief) }];
+    })), before_groups: all.filter(B => !groupOfBatch(S, B) && !B.extra_of).length });
 };
 
 C['start-test'] = () => {
     const S = STATE(), L = LAB(), src = need('slate');
     let doc; try { doc = JSON.parse(src === '-' ? readFileSync(0, 'utf8') : readFileSync(src, 'utf8')); } catch (e) { fail(`slate: ${e.message}`); }
+    // (groups) a slate is for one group: its setups start from that group's best and are judged on its trials only
+    if (doc.group && groupArg() && doc.group !== groupArg()) fail(`group: the slate says ${doc.group}, --group ${groupArg()}`);
+    const g = doc.group ?? groupArg();
+    if (!g) fail(`group is required: a slate is for one group (${groupNamesOf(S).join(', ') || groupNames().join(', ')})`);
+    needGroup(S, g);
+    const inc = incOf(S, g), ofG = (B) => B && B.group === g;
     const problems = [], setups = [];
     const opts = new Map(optionList().map(o => [o.key, o]));
     const norm = (s) => JSON.stringify(withOptionDefaults(s));
-    const tested = new Map(Object.values(S.batches).filter(B => B.settings && !B.extra_of).map(B => [norm(B.settings), B.id]));
+    const tested = new Map(Object.values(S.batches).filter(B => B.settings && !B.extra_of && !B.exam_of && B.group === g).map(B => [norm(B.settings), B.id]));
+    tested.set(norm(inc.settings), inc.id);
     const list = doc.setups ?? [];
     if (!Array.isArray(list)) fail('setups must be a list');
     if (list.length > 25) problems.push(`${list.length} setups: at most 25 in a slate (the first 25 checked)`);
@@ -246,8 +330,8 @@ C['start-test'] = () => {
         if (!x || typeof x.changes !== 'object' || Array.isArray(x.changes) || !Object.keys(x.changes ?? {}).length) { problems.push(`${at}: changes: an object of option path -> value`); return; }
         if (typeof x.why !== 'string' || !x.why.trim()) errs.push(`${at}: why (one line) is required`);
         const base = x.base ?? 'incumbent';
-        const baseSettings = base === 'incumbent' ? S.incumbent.settings : S.batches[base]?.settings ?? (base === REF ? S.incumbent.id === REF ? S.incumbent.settings : readJSON(path.join(here, 'batches', 'reference.json'), {}).settings : null);
-        if (!baseSettings) errs.push(`${at}: base ${base}: no such batch`);
+        const baseSettings = base === 'incumbent' || base === inc.id ? inc.settings : ofG(S.batches[base]) ? S.batches[base].settings : null;
+        if (!baseSettings) errs.push(`${at}: base ${base}: not the incumbent or a setup of ${g}`);
         for (const [p, v] of Object.entries(x.changes)) {
             const o = opts.get(p);
             if (!o) { errs.push(`${at}: ${p}: no such option`); continue; }
@@ -260,17 +344,17 @@ C['start-test'] = () => {
             for (const [p, v] of Object.entries(x.changes)) setp(settings, p, v);
             for (const e of validateBatch({ batch: 'slate-check', settings })) errs.push(`${at}: ${e.replace(/^batch\./, '')}`);
             if (norm(settings) === norm(baseSettings)) errs.push(`${at}: changes nothing against its base ${base}`);
-            else if (tested.has(norm(settings)) && x.retest !== true) errs.push(`${at}: these settings were already tested as ${tested.get(norm(settings))} (set "retest": true to test them again)`);
+            else if (tested.has(norm(settings)) && x.retest !== true) errs.push(`${at}: these settings were already tested in ${g} as ${tested.get(norm(settings))} (set "retest": true to test them again)`);
             else if (seen.has(norm(settings))) errs.push(`${at}: the same settings as an earlier setup of this slate`);
         }
         if (errs.length) { problems.push(...errs); return; }
         seen.add(norm(settings));
-        setups.push({ changes: x.changes, base, base_batch: base === 'incumbent' ? S.incumbent.id : base, why: x.why.trim(), settings });
+        setups.push({ changes: x.changes, base, base_batch: base === 'incumbent' ? inc.id : base, why: x.why.trim(), settings, ...(x.retest === true ? { retest: true } : {}) });
     });
     const fulls = [], cancel = [], mediums = [];
     for (const b of doc.mediums ?? []) { // a screened setup to the medium stage (~300 trials x 1, any worker)
         const B = S.batches[b];
-        if (!B || B.extra_of) problems.push(`mediums: ${b}: no such batch`);
+        if (!B || B.extra_of || !ofG(B)) problems.push(`mediums: ${b}: no such setup in ${g}`);
         else if (!screenDone(B)) problems.push(`mediums: ${b}: its screen is not done (${B.status})`);
         else if (B.medium || ['medium-queued', 'medium-running'].includes(B.status)) problems.push(`mediums: ${b}: already has a medium (${B.status})`);
         else if (B.full || !['waiting', 'rejected', 'cancelled'].includes(B.status)) problems.push(`mediums: ${b}: past the medium stage (${B.status})`);
@@ -279,26 +363,26 @@ C['start-test'] = () => {
     }
     for (const b of doc.fulls ?? []) {
         const B = S.batches[b];
-        if (!B || B.extra_of) problems.push(`fulls: ${b}: no such batch`);
+        if (!B || B.extra_of || !ofG(B)) problems.push(`fulls: ${b}: no such setup in ${g}`);
         else if (!screenDone(B)) problems.push(`fulls: ${b}: its screen is not done (${B.status})`);
         else if (B.full || ['full-queued', 'full-running', 'incumbent', 'not-better', 'was-incumbent'].includes(B.status)) problems.push(`fulls: ${b}: already has a full run (${B.status})`);
         else fulls.push(b);
     }
     for (const b of doc.cancel ?? []) {
         const B = S.batches[b];
-        if (!B) problems.push(`cancel: ${b}: no such batch`);
+        if (!B || !ofG(B)) problems.push(`cancel: ${b}: no such setup in ${g}`);
         else if (!['screen-queued', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running'].includes(B.status)) problems.push(`cancel: ${b}: not queued, waiting, in a medium or in a full run (${B.status})`);
         else cancel.push(b);
     }
-    if (!setups.length && !mediums.length && !fulls.length && !cancel.length) return out({ slate: null, accepted: 0, problems: problems.length ? problems : ['nothing to queue'] });
+    if (!setups.length && !mediums.length && !fulls.length && !cancel.length) return out({ slate: null, group: g, accepted: 0, problems: problems.length ? problems : ['nothing to queue'] });
     mkdirSync(path.join(SLATES, 'pending'), { recursive: true });
     const used = [...['pending', 'accepted', 'done', 'rejected', ''].flatMap(d => existsSync(path.join(SLATES, d)) ? readdirSync(path.join(SLATES, d)) : []), ...Object.keys(S.slates ?? {}).map(k => `${k}.json`)]
         .map(n => Number((/^slate-(\d+)\.json$/.exec(n) ?? [])[1] ?? 0));
     const num = Math.max(L.slates.next ?? 1, ...used.map(x => x + 1));
     const id = `slate-${String(num).padStart(4, '0')}`;
-    writeAtomic(path.join(SLATES, 'pending', `${id}.json`), JSON.stringify({ slate: id, created: now(), by: 'tester', note: doc.note ?? '', setups, mediums, fulls, cancel, problems }, null, 1) + '\n');
+    writeAtomic(path.join(SLATES, 'pending', `${id}.json`), JSON.stringify({ slate: id, group: g, created: now(), by: 'tester', note: doc.note ?? '', setups, mediums, fulls, cancel, problems }, null, 1) + '\n');
     L.slates.next = num + 1; saveLab(L);
-    out({ slate: id, accepted: setups.length, mediums, fulls, cancel, problems });
+    out({ slate: id, group: g, accepted: setups.length, mediums, fulls, cancel, problems });
 };
 
 // ---------------- worktrees: smoke, submit, merge ----------------
@@ -347,10 +431,11 @@ C.smoke = async () => {
     let settings, how;
     if (argv.settings && argv.settings !== true) { const d = readJSON(String(argv.settings), null); if (!d) fail(`--settings ${argv.settings}: not JSON`); settings = d.settings ?? d; how = `--settings ${argv.settings}`; }
     else {
-        settings = JSON.parse(JSON.stringify(S.incumbent.settings));
+        settings = JSON.parse(JSON.stringify(incOf(S, groupArg() && S.groups ? (needGroup(S, groupArg()), groupArg()) : null)?.settings ?? S.incumbent?.settings ?? Object.values(S.groups ?? {})[0]?.incumbent.settings));
         const n = newOptionsOf(wt, base), on = [];
         for (const o of n.mine) if (o.default === false || o.default === 'off' || o.default === 'v1') { setp(settings, o.path, onValue(o)); on.push(`${o.path}=${JSON.stringify(onValue(o))}`); }
-        how = on.length ? `the incumbent with the worktree's new pieces on: ${on.join(', ')}` : 'the incumbent (no new piece in the worktree)';
+        const whose = groupArg() ? `${groupArg()}'s best` : 'the starting setup';
+        how = on.length ? `${whose} with the worktree's new pieces on: ${on.join(', ')}` : `${whose} (no new piece in the worktree)`;
     }
     const id = `smoke-${commit.slice(0, 7)}-${Date.now().toString(36)}`;
     const doc = { batch: id, note: `lab smoke of ${commit.slice(0, 7)}: ${how}`, settings, _meta: { loop: 'lab-smoke', kind: 'test' } };
@@ -359,7 +444,7 @@ C.smoke = async () => {
     const n = Number(argv.fights ?? 10);
     let ids;
     if (argv.trials && argv.trials !== true) ids = String(argv.trials).split(',');
-    else { const sl = S.screen_ids ?? []; ids = [...new Set([...Array(Math.min(n, sl.length)).keys()].map(i => sl[Math.floor(i * sl.length / Math.min(n, sl.length))]))]; }
+    else { const sl = (groupArg() && S.groups?.[groupArg()]?.screen_ids) || S.screen_ids || []; ids = [...new Set([...Array(Math.min(n, sl.length)).keys()].map(i => sl[Math.floor(i * sl.length / Math.min(n, sl.length))]))]; }
     const known = new Set(trials().map(t => t.trial_id)); const bad = ids.filter(x => !known.has(x)); if (bad.length) fail(`unknown trials: ${bad.join(', ')}`);
     const arenas = Math.min(SMOKE.max_arenas, ids.length);
     // the separate checkout, set up once (README: Smoke tests)
@@ -521,6 +606,7 @@ C.decline = () => {
 
 C.health = () => {
     const S = STATE(), W = WORKERS(), problems = [], details = {};
+    const gh = groupArg(); if (gh) needGroup(S, gh);
     // workers: reachable, the loop's own gate view
     const lw = loopWorkers();
     details.workers = W.workers.filter(w => !w.disabled).map(w => {
@@ -554,8 +640,8 @@ C.health = () => {
         if (d.agent_left > 0.02) problems.push(`${w}: ${(d.agent_left * 100).toFixed(1)}% agent_left (RED dropped out; last ${n})`);
         if (scales.some(s => s !== want)) problems.push(`${w}: time_scale ${scales.join('/')} in its newest fights, workers.json says ${want}`);
     }
-    // machine offsets: the incumbent's screen + extras, per worker, on the trials every worker ran
-    const inc = S.incumbent.screen_batch, ls = linesOf(S, inc), byW = {};
+    // machine offsets: the incumbent's screen + extras, per worker, on the trials every worker ran (a group's best with --group; else the first group's)
+    const inc = incOf(S, gh ?? groupNamesOf(S)[0] ?? null).screen_batch, ls = linesOf(S, inc), byW = {};
     for (const l of ls) { const s = trialScore(l, NS); if (s === null) continue; ((byW[workerOf(l)] ??= {})[lineKey(l)] ??= []).push(s); }
     const ws = Object.keys(byW);
     const common = ws.length ? Object.keys(byW[ws[0]]).filter(k => ws.every(w => byW[w][k])) : [];
@@ -580,10 +666,10 @@ C.health = () => {
     const recentErr = details.log_errors.filter(l => { const t = logTime(l); return t && Date.now() - t < 3600000; });
     if (recentErr.length) problems.push(`${recentErr.length} error line(s) in the loop's log in the last hour`);
     // the held-out exam (here only: the Tester never sees it): each new best vs the best before it, on exam seeds
-    const exam = (S.exam?.pairs ?? []).filter(p => p.done && p.result).map(p => ({ batch: p.batch, vs: p.vs, mean: p.result.mean, ci: p.result.ci, wmean: p.result.wmean, n: p.result.n, ...(p.result.absolute ? { absolute: true } : {}), at: p.done }));
-    const examPending = (S.exam?.pairs ?? []).filter(p => !p.done).map(p => ({ batch: p.batch, vs: p.vs, queued: p.queued,
+    const exam = (S.exam?.pairs ?? []).filter(p => p.done && p.result && (!gh || p.group === gh)).map(p => ({ group: p.group ?? null, batch: p.batch, vs: p.vs, mean: p.result.mean, ci: p.result.ci, wmean: p.result.wmean, n: p.result.n, ...(p.result.absolute ? { absolute: true } : {}), at: p.done }));
+    const examPending = (S.exam?.pairs ?? []).filter(p => !p.done && (!gh || p.group === gh)).map(p => ({ group: p.group ?? null, batch: p.batch, vs: p.vs, queued: p.queued,
         jobs: Object.values(S.batches).filter(B => B.exam_of && [p.batch, p.vs].includes(B.exam_of)).map(B => ({ job: B.id, of: B.exam_of, status: B.status, chunks_done: B.stages.exam.chunks.filter(c => c.state === 'done').length, chunks: B.stages.exam.chunks.length })) }));
-    for (const e of exam) if (e.vs && e.ci?.[1] < 0) problems.push(`exam: the new best ${e.batch} scores below ${e.vs} on the held-out exam (mean ${e.mean}, CI [${e.ci.join(', ')}]): the new best looks overfit to the practice fights`);
+    for (const e of exam) if (e.vs && e.ci?.[1] < 0) problems.push(`exam${e.group ? ` (${e.group})` : ''}: the new best ${e.batch} scores below ${e.vs} on the held-out exam (mean ${e.mean}, CI [${e.ci.join(', ')}]): the new best looks overfit to the practice fights`);
     out({ ok: !problems.length, problems, exam, exam_pending: examPending, details });
 };
 
@@ -663,8 +749,17 @@ C.events = () => {
 //          timeline, a text summary, still frames and the video (results/replays/<id>/)
 C.fights = () => {
     const b = need('batch'), S = readJSON(STATE_FILE, null);
-    const ls = (S?.batches?.[b] ? linesOf(S, b) : readLines(trialsFile(b))).filter(l => argv.trial === undefined || argv.trial === true || l.trial_id === String(argv.trial));
-    if (!ls.length) fail(`no fights for ${b}${argv.trial ? ` / ${argv.trial}` : ''} (results/${b}/trials.jsonl)`);
+    // (groups) one group's fights: the batch's own group (a setup's fights count only there), or --group for a batch
+    // without one (the reference, a batch from before the groups); none at all: every fight, with a per-group summary
+    const own = S ? groupOfBatch(S, S.batches?.[b]) : null, ga = groupArg();
+    if (own && ga && own !== ga) fail(`${b} is a setup of ${own}: its fights are judged only there (leave group out, or give ${own})`);
+    const g = own ?? ga ?? null;
+    if (g && S?.groups) needGroup(S, g);
+    const all = (S?.batches?.[b] ? linesOf(S, b) : readLines(trialsFile(b))).filter(l => argv.trial === undefined || argv.trial === true || l.trial_id === String(argv.trial));
+    const ls = g ? all.filter(l => groupOf(l.trial_id) === g) : all;
+    if (!ls.length) fail(`no fights for ${b}${g ? ` in ${g}` : ''}${argv.trial ? ` / ${argv.trial}` : ''} (results/${b}/trials.jsonl)`);
+    let by_group;
+    if (!g) { by_group = {}; for (const l of ls) { const x = groupOf(l.trial_id), s = trialScore(l, NS), a = by_group[x] ??= { fights: 0, sum: 0 }; a.fights++; a.sum += s ?? 0; } for (const a of Object.values(by_group)) { a.mean_score = r4(a.sum / a.fights); delete a.sum; } }
     const n = Number(argv.worst ?? 20);
     const fights = ls.map(l => ({ score: r4(trialScore(l, NS)), trial_id: l.trial_id, repeat: l.repeat, seed: l.seed, outcome: l.outcome, kills: `${l.kills}/${l.mobs}`,
         health_left: l.health_left, lowest_health: l.lowest_health, duration: l.duration, damage_taken: l.damage_taken, damage_blocked: l.damage_blocked, death_cause: l.death_cause,
@@ -672,7 +767,7 @@ C.fights = () => {
         red_hits_on_companion: l.red_hits_on_companion, worker: workerOf(l), batch: l.batch, time_scale: l.time_scale }))
         .sort((x, y) => (x.score ?? -1) - (y.score ?? -1) || String(x.trial_id).localeCompare(String(y.trial_id)));
     const outcomes = {}; for (const f of fights) outcomes[f.outcome] = (outcomes[f.outcome] ?? 0) + 1;
-    out({ batch: b, fights_total: fights.length, outcomes, mean_score: r4(fights.reduce((a, f) => a + (f.score ?? 0), 0) / fights.length), shown: Math.min(n, fights.length),
+    out({ batch: b, group: g, ...(by_group ? { by_group } : {}), fights_total: fights.length, outcomes, mean_score: r4(fights.reduce((a, f) => a + (f.score ?? 0), 0) / fights.length), shown: Math.min(n, fights.length),
         fights: fights.slice(0, n), replay_with: `lab.js replay --batch ${b} --trial '<trial_id>' --repeat <repeat>` });
 };
 
@@ -680,10 +775,40 @@ C.replay = () => {
     const args = [path.join(here, 'replay.js'), '--trial', need('trial')];
     for (const k of ['batch', 'settings', 'repeat', 'seed', 'seed-set', 'vs', 'time-scale', 'commit']) if (argv[k] !== undefined && argv[k] !== true) args.push(`--${k}`, String(argv[k]));
     if (!argv.batch && !argv.settings) fail('--batch or --settings');
+    // (groups) a trial of the batch's group (or of --group)
+    const S = readJSON(STATE_FILE, null), trial = String(argv.trial), tg = groupOf(trial);
+    const own = S && argv.batch && argv.batch !== true ? groupOfBatch(S, S.batches?.[String(argv.batch)]) : null, ga = groupArg();
+    if (ga && !groupNames().includes(ga)) fail(`no group ${ga}`);
+    if (ga && tg !== ga) fail(`${trial} is a trial of ${tg}, not ${ga}`);
+    if (own && tg !== own) fail(`${argv.batch} is a setup of ${own}; ${trial} is a trial of ${tg}`);
     const r = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 20 * 60000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LAB_RESULTS: RES } });
     let res; try { res = JSON.parse((r.stdout || '').trim().split('\n').at(-1)); } catch { fail(`replay.js: ${(r.stderr || r.stdout || '').trim().slice(-400) || `exit ${r.status}`}`); }
     if (res.error) fail(res.error);
     out(res);
+};
+
+// ---------------- (groups) each group's best setup: for Red, who combines them by hand (read-only) ----------------
+//   bests [--group G]   per group: the best setup's id, since, its settings, what it changes from the reference, its
+//                       full-run score on the group's trials (its own mean, and paired vs the reference) and the full run
+//                       that made it the best
+C.bests = () => {
+    const S = STATE(), only = groupArg();
+    if (only) needGroup(S, only);
+    if (!S.groups) fail('the loop has no groups yet');
+    const ref = readJSON(path.join(here, 'batches', 'reference.json'), {}).settings ?? {};
+    const diffs = (a, b, at = []) => { const outd = []; for (const k of new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])) { const x = a?.[k], y = b?.[k]; if (x && typeof x === 'object' && !Array.isArray(x) && y && typeof y === 'object') outd.push(...diffs(x, y, [...at, k])); else if (JSON.stringify(x) !== JSON.stringify(y)) outd.push({ option: [...at, k].join('.'), reference: x ?? null, best: y ?? null }); } return outd; };
+    const groups = (only ? [only] : groupNamesOf(S)).map(g => {
+        const inc = incOf(S, g), B = S.batches[inc.id], ss = seedSets(S, g);
+        const own = fullScoreOf(S, inc.full_batch, g);
+        let vsRef = null;
+        if (inc.full_batch !== REF) { const p = pairedTrials(S, inc.full_batch, REF, ss.full); const s = summarize(p, [...p.keys()]); vsRef = { n: s.n, mean_diff: s.mean_diff, ci95: s.ci95, weighted_diff: s.weighted_diff, score: s.score, reference_score: s.vs_score }; }
+        return { group: g, about: aboutOf(g), trials: groupIds(g).length, best: inc.id, since: inc.since, was: inc.was ?? null,
+            full_score: { mean: own.mean, weighted: own.weighted, trials: own.trials, fights: own.fights },
+            vs_reference: vsRef ?? (inc.id === REF ? 'the reference itself' : null),
+            promoted_by: B?.full ? { vs: B.full.vs, mean_diff: B.full.mean, ci95: B.full.ci, weighted_diff: B.full.wmean, n: B.full.n } : null,
+            changes_from_reference: diffs(withOptionDefaults(ref), withOptionDefaults(inc.settings)), settings: inc.settings };
+    });
+    out({ note: 'each group\'s best setup, judged only on its own trials (full runs, mbp-boss, seed set reference); combining them into RED\'s fight code is done by hand', groups });
 };
 
 // ---------------- main ----------------

@@ -23,6 +23,32 @@ export function trials(suite = SUITE) {
     return out;
 }
 
+// ---------------- situation groups (groups.json; Talon 2026-12-22) ----------------
+// Each group is a separate hill-climb (loop.js): its own best setup, screen, medium, full run and exam. A group is a
+// filter over suite.json's dimensions (a dimension it leaves out matches every value); every trial is in exactly one.
+// Locked (harness_hash): what a group's setups are judged on is not the agents' to move.
+export const GROUPS = JSON.parse(readFileSync(path.join(here, 'groups.json'), 'utf8'));
+export const groupNames = () => GROUPS.groups.map(g => g.group);
+const groupHits = (trial_id) => { const p = trial_id.split('|'); return GROUPS.groups.filter(g => KEYS.every((k, i) => !g[k] || g[k].includes(p[i]))); };
+/** The group a trial belongs to (throws when it is in none or in more than one: groups.json is broken). */
+export function groupOf(trial_id) {
+    const h = groupHits(trial_id);
+    if (h.length !== 1) throw new Error(`groups.json: trial ${trial_id} is in ${h.length ? h.map(g => g.group).join(' and ') : 'no group'}`);
+    return h[0].group;
+}
+/** The suite's trials of one group, in suite order. */
+export function groupTrials(name, all = trials()) {
+    if (!groupNames().includes(name)) throw new Error(`no group ${name} (groups.json: ${groupNames().join(', ')})`);
+    return all.filter(t => groupOf(t.trial_id) === name);
+}
+/** {counts: {group: n}, total, problems: [...]}: every trial in exactly one group. */
+export function checkGroups(all = trials()) {
+    const counts = Object.fromEntries(groupNames().map(g => [g, 0])), problems = [];
+    for (const t of all) { const h = groupHits(t.trial_id); if (h.length !== 1) problems.push(`${t.trial_id}: in ${h.length ? h.map(g => g.group).join(' and ') : 'no group'}`); else counts[h[0].group]++; }
+    for (const [g, n] of Object.entries(counts)) if (!n) problems.push(`${g}: no trials`);
+    return { counts, total: all.length, problems };
+}
+
 /** A seed: short hex of the seed set, trial and repeat. Fresh per batch (seed set = batch name) unless given. */
 export const seedOf = (seed_set, trial_id, repeat) => createHash('sha256').update(`${seed_set}|${trial_id}|${repeat}`).digest('hex').slice(0, 12);
 
@@ -35,7 +61,7 @@ const walk = (dir) => readdirSync(dir).flatMap(n => { const p = path.join(dir, n
 
 /** The locked files: the harness, scenarios and suite, scorer, runner, server scripts, companion bot. */
 export const LOCKED = ['run.js', 'bulk.js', 'agent.js', 'config.js', 'observer.js', 'rcon.js', 'scenarios.js', 'environments.js', 'companion.js',
-    'suite.js', 'suite.json', 'score.js', 'batch.schema.json', 'server.sh', 'timescale.mjs', 'red_modes.json'];
+    'suite.js', 'suite.json', 'groups.json', 'score.js', 'batch.schema.json', 'server.sh', 'timescale.mjs', 'red_modes.json'];
 export const harnessHash = () => sha(LOCKED.map(f => path.join(here, f)));
 export const LOCK_FILE = path.join(here, 'harness.lock');
 export const expectedHarnessHash = () => existsSync(LOCK_FILE) ? readFileSync(LOCK_FILE, 'utf8').trim() : null;

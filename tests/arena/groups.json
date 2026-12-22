@@ -1,0 +1,16 @@
+{
+ "groups_version": "2026-12-22.1",
+ "_note": "Situation groups (Talon, 2026-12-22): each group is a separate hill-climb with its own best setup, screen, medium, full run and exam. A group is a filter over suite.json's dimensions (a dimension left out = every value). Every trial is in exactly one group (suite.js groupOf checks it). Combining the groups' best setups into RED's fight code is done by hand outside the lab.",
+ "groups": [
+  { "group": "melee-light-blocks", "enemies": ["horde5", "horde10", "horde20", "golem_horde", "drowned_land", "endermen"], "gear": ["none", "wood", "stone"], "blocks": ["blocks"],
+    "about": "melee mobs, little or no armour, 64 cobblestone to build with" },
+  { "group": "melee-light-noblocks", "enemies": ["horde5", "horde10", "horde20", "golem_horde", "drowned_land", "endermen"], "gear": ["none", "wood", "stone"], "blocks": ["noblocks"],
+    "about": "melee mobs, little or no armour, no blocks" },
+  { "group": "melee-heavy", "enemies": ["horde5", "horde10", "horde20", "golem_horde", "drowned_land", "endermen"], "gear": ["iron", "diamond", "netherite"],
+    "about": "melee mobs, iron armour or better (with a shield), with or without blocks" },
+  { "group": "archers", "enemies": ["skeleton_ring", "creeper_skeleton", "pillagers"],
+    "about": "ranged mobs on the ground: skeletons (with creepers), pillagers; every gear, with or without blocks" },
+  { "group": "flyers", "enemies": ["blazes", "ghast", "wither"],
+    "about": "blazes, a ghast, the wither (iron+ gear, a bow)" }
+ ]
+}
