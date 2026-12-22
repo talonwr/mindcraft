@@ -1,0 +1,9 @@
+{
+ "piece": "example-noop",
+ "by": "tactician",
+ "example": true,
+ "why": "Proves the option-piece plumbing (lab.js, LAB.md): one switch, off by default, whose code only logs once when on. Not a tactic: allOptions() leaves it out of the loop's knobs.",
+ "options": [
+  { "path": "tactics.example_noop.on", "schema": { "type": "boolean" }, "default": false, "description": "Example piece: logs one line at bot start and at its first combat round; changes nothing in the fight." }
+ ]
+}
