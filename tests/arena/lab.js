@@ -245,7 +245,7 @@ C['start-test'] = () => {
             for (const [p, v] of Object.entries(x.changes)) setp(settings, p, v);
             for (const e of validateBatch({ batch: 'slate-check', settings })) errs.push(`${at}: ${e.replace(/^batch\./, '')}`);
             if (norm(settings) === norm(baseSettings)) errs.push(`${at}: changes nothing against its base ${base}`);
-            else if (tested.has(norm(settings))) errs.push(`${at}: these settings were already tested as ${tested.get(norm(settings))}`);
+            else if (tested.has(norm(settings)) && x.retest !== true) errs.push(`${at}: these settings were already tested as ${tested.get(norm(settings))} (set "retest": true to test them again)`);
             else if (seen.has(norm(settings))) errs.push(`${at}: the same settings as an earlier setup of this slate`);
         }
         if (errs.length) { problems.push(...errs); return; }
@@ -263,7 +263,7 @@ C['start-test'] = () => {
     for (const b of doc.cancel ?? []) {
         const B = S.batches[b];
         if (!B) problems.push(`cancel: ${b}: no such batch`);
-        else if (!['screen-queued', 'full-queued'].includes(B.status)) problems.push(`cancel: ${b}: not queued (${B.status})`);
+        else if (!['screen-queued', 'waiting', 'full-queued', 'full-running'].includes(B.status)) problems.push(`cancel: ${b}: not queued, waiting or in a full run (${B.status})`);
         else cancel.push(b);
     }
     if (!setups.length && !fulls.length && !cancel.length) return out({ slate: null, accepted: 0, problems: problems.length ? problems : ['nothing to queue'] });

@@ -598,8 +598,14 @@ function takeSlates() {
         }
         for (const b of sl.cancel ?? []) {
             const B = S.batches[b];
-            if (B && B.status === 'screen-queued' && B.stages.screen.chunks.every(c => c.state === 'queued')) { B.status = 'cancelled'; ledger({ event: 'cancelled', batch: b, slate: id }); }
-            else problems.push(`cancel ${b}: not a queued, unstarted screen`);
+            // a queued screen, a screen-passer waiting for its full, or a full run (its running chunk ends; what ran is kept,
+            // with the paired result so far in the ledger); its extras stop too
+            if (B && !B.extra_of && ['screen-queued', 'waiting', 'full-queued', 'full-running'].includes(B.status)) {
+                const was = B.status, partial = was === 'full-running' ? paired(b, S.incumbent.full_batch, fullSeeds) : null;
+                B.status = 'cancelled'; B.cancelled = { at: now(), was, slate: id, ...(partial ? { partial: { n: partial.n, mean: partial.mean, ci: partial.ci, wmean: partial.wmean } } : {}) };
+                for (const x of B.extras ?? []) if (S.batches[x]?.status === 'extra-running') S.batches[x].status = 'extra-cancelled';
+                ledger({ event: 'cancelled', batch: b, slate: id, was, ...(partial ? { partial: B.cancelled.partial } : {}) });
+            } else problems.push(`cancel ${b}: not queued, waiting or in a full run`);
         }
         S.slates[id] = { at: now(), note: sl.note ?? '', batches: made, fulls: sl.fulls ?? [], problems, done: !made.length };
         mkdirSync(path.join(SLATES, 'accepted'), { recursive: true });
