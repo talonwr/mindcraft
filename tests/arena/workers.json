@@ -13,7 +13,7 @@
     "env": { "ARENA_JAVA": "$HOME/red-arena/jdk/jdk-21.0.13.1+2/Contents/Home/bin/java", "ARENA_NODE": "$HOME/red-arena/node/node-v22.24.0-darwin-arm64/bin/node" },
     "guard": { "min_free_pct": 30, "swap_mb": 1024 },
     "_why": "Talon's laptop: overnight, AC, idle > 10 min, max 3 arenas; portable Node 22 + Temurin 21 under ~/red-arena, no Homebrew (a brew install broke his node 26 on 2026-12-21)." },
-  { "name": "fighen-vm", "ssh": "arena-fighen", "dir": "red-arena/mindcraft", "home": "~/red-arena", "arenas": 7, "time_scale": 5, "gate": "always", "window": "21:00-05:45", "coord": false, "ephemeral": true,
+  { "name": "fighen-vm", "disabled": true, "why_disabled": "2026-12-21 ~22:00: being resized to 12 vCPU / 18 GiB and re-validated; re-enabled when done", "ssh": "arena-fighen", "dir": "red-arena/mindcraft", "home": "~/red-arena", "arenas": 7, "time_scale": 5, "gate": "always", "window": "21:00-05:45", "coord": false, "ephemeral": true,
     "node": "/usr/local/bin/node",
     "env": { "ARENA_JAVA": "/usr/local/bin/java", "ARENA_NODE": "/usr/local/bin/node", "ARENA_HEAP": "3G" },
     "host_gate": { "ssh": "fighen", "max_load1": 12, "min_avail_mb": 6144 },
