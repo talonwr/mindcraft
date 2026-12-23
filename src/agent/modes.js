@@ -328,7 +328,7 @@ const modes_list = [
     },
     {
         name: 'elbow_room',
-        description: 'Move away from nearby players when idle.',
+        description: 'Move away from nearby players, and from villagers and other peaceful mobs standing inside you, when idle.',
         interrupts: [],
         on: true,
         active: false,
@@ -337,10 +337,22 @@ const modes_list = [
         rests: 0,        // times it has given up in a row
         rest_until: 0,
         clear_since: 0,
+        // A real player's own client pushes them out of a mob that walks into them (vanilla does entity pushing for
+        // the player client side; the server only nudges the mob, weakly). Mineflayer's physics has no entity
+        // collision, so the bot never gives way and a villager walking to its bell or bed ends up standing inside it.
+        // Hostiles are left to the fight modes.
+        overlapping: function (bot, entity) {
+            if (entity === bot.entity || entity.type === 'player' || entity.type === 'hostile' || entity.type === 'other') return false;
+            if (!entity.position || mc.isHostile(entity)) return false;
+            const me = bot.entity.position, width = entity.width ?? 0.6, height = entity.height ?? 1.8;
+            if (entity.position.y > me.y + 1.8 || entity.position.y + height < me.y) return false;
+            return Math.hypot(entity.position.x - me.x, entity.position.z - me.z) < 0.3 + width / 2;
+        },
         update: async function (agent) {
             const bot = agent.bot, now = Date.now();
             const player = world.getNearestEntityWhere(bot, entity => entity.type === 'player', this.distance);
-            if (!player) {
+            const other = player ?? bot.nearestEntity(entity => this.overlapping(bot, entity));
+            if (!other) {
                 // room for five seconds: the moves worked
                 if (!this.clear_since) this.clear_since = now;
                 else if (now - this.clear_since > 5000) { this.tries = 0; this.rests = 0; }
@@ -357,16 +369,24 @@ const modes_list = [
             }
             this.tries++;
             execute(this, agent, async () => {
-                // wait a random amount of time to avoid identical movements with other bots. Of two, the one
-                // whose name comes later waits a second more, so that one of them has moved before the other looks
-                const wait_time = Math.random() * 1000 + (agent.name > (player.username ?? '') ? 1000 : 0);
-                await new Promise(resolve => setTimeout(resolve, wait_time));
-                if (player.position.distanceTo(bot.entity.position) < this.distance) {
-                    // away from everyone close by, not into the next one
-                    const crowd = Object.values(bot.entities).filter(entity => entity.type === 'player' && entity !== bot.entity
-                        && entity !== player && entity.position.distanceTo(bot.entity.position) < 2);
-                    await skills.moveAwayFromEntity(bot, player, this.distance, crowd);
+                if (player) {
+                    // wait a random amount of time to avoid identical movements with other bots. Of two, the one
+                    // whose name comes later waits a second more, so that one of them has moved before the other looks
+                    const wait_time = Math.random() * 1000 + (agent.name > (player.username ?? '') ? 1000 : 0);
+                    await new Promise(resolve => setTimeout(resolve, wait_time));
+                    if (player.position.distanceTo(bot.entity.position) < this.distance) {
+                        // away from everyone close by, not into the next one
+                        const crowd = Object.values(bot.entities).filter(entity => entity.type === 'player' && entity !== bot.entity
+                            && entity !== player && entity.position.distanceTo(bot.entity.position) < 2);
+                        await skills.moveAwayFromEntity(bot, player, this.distance, crowd);
+                    }
+                    return;
                 }
+                // a mob: no wait, it is not going to step aside itself. Clear of its hitbox, and of any other in it too
+                await new Promise(resolve => setTimeout(resolve, Math.random() * 500));
+                if (!this.overlapping(bot, other)) return;
+                const crowd = Object.values(bot.entities).filter(entity => entity !== other && this.overlapping(bot, entity));
+                await skills.moveAwayFromEntity(bot, other, 0.3 + (other.width ?? 0.6) / 2 + 0.3, crowd);
             });
         }
     },
