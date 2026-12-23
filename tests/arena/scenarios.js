@@ -93,7 +93,7 @@ export const SCENARIOS = {
         title: 'Pillager patrol (4 pillagers, 1 vindicator)', timeout: 120,
         mobs: (r) => [...ring(r, 4, 'pillager', 13, 17), ...ring(r, 1, 'vindicator', 14, 16)],
     },
-    drowned_land: { title: 'Drowned on land x6 (2 with tridents)', timeout: 120,
+    drowned_land: { title: 'Drowned on land x6 (all with tridents)', timeout: 120,
         mobs: (r) => [...ring(r, 4, 'drowned', 11, 17, { held: null }), ...ring(r, 2, 'drowned', 12, 16)] },
     endermen: {
         title: 'Endermen x3 (provoked)', timeout: 120,
@@ -122,7 +122,7 @@ export const SCENARIOS = {
         title: 'Zombie horde x10 with an iron golem beside RED (never hit it), RED with a bow', timeout: 120, golem: true, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
         mobs: (r) => zombies(r, 10, 3),
     },
-    drowned_land_bow: { title: 'Drowned on land x6 (2 with tridents), RED with a bow', timeout: 120, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
+    drowned_land_bow: { title: 'Drowned on land x6 (all with tridents), RED with a bow', timeout: 120, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
         mobs: (r) => [...ring(r, 4, 'drowned', 11, 17, { held: null }), ...ring(r, 2, 'drowned', 12, 16)] },
     endermen_bow: {
         title: 'Endermen x3 (provoked), RED with a bow', timeout: 120, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
