@@ -1,0 +1,45 @@
+{
+ "piece": "pillbox",
+ "by": "tactician",
+ "why": "drowned_land (unarmoured RED impaled by 2-3 tridents with 0 hits landed) and horde20 (mobbed in ~20 s) are out of reach of tuning. Vanilla 1.21: a drowned throws only with line of sight and otherwise walks up; a zombie's blow needs line of sight; a player's hit is checked for distance only. A sealed 1x2 cell built in one burst stops every throw and blow while RED hits through the wall at what presses against it.",
+ "options": [
+  {
+   "path": "tactics.pillbox.on",
+   "schema": {
+    "type": "boolean"
+   },
+   "default": false,
+   "description": "Pillbox: on a trident drowned in range or a pack closing in, RED seals himself in a roofed 1x2 cell (one burst) and hits through the walls."
+  },
+  {
+   "path": "tactics.pillbox.min_mobs",
+   "schema": {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 20
+   },
+   "default": 4,
+   "description": "Pillbox: how many hostile walkers within 16 blocks set it off (a trident drowned within trident_range does by itself)."
+  },
+  {
+   "path": "tactics.pillbox.trident_range",
+   "schema": {
+    "type": "number",
+    "minimum": 0,
+    "maximum": 32
+   },
+   "default": 20,
+   "description": "Pillbox: a drowned holding a trident this close sets it off by itself (0: tridents count only as walkers)."
+  },
+  {
+   "path": "tactics.pillbox.max_armour",
+   "schema": {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 20
+   },
+   "default": 20,
+   "description": "Pillbox: only with this many armour points or fewer (heavy gear may do better fighting in the open)."
+  }
+ ]
+}
