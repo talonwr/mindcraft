@@ -1,0 +1,10 @@
+{
+ "piece": "bow-safety",
+ "by": "designer",
+ "why": "Board #2763: RED's arrows hit the companion (any companion hit scores the fight 0); many of the worst archers-bow reference fights are cleared, full-health fights with red_hits_on_companion=1, mostly creeper_skeleton_bow. v1's shot check (clearShot/clearArc) looks only at blocks. v2 traces the arrow's arc past the target and will not draw or let go while it passes near the companion, an iron/snow golem or a villager; a blocked draw is held and re-aimed, then cancelled without an arrow (hotbar switch).",
+ "options": [
+  { "path": "tactics.bow_safety.version", "schema": { "type": "string", "enum": ["v1", "v2"] }, "default": "v1", "description": "Bow shot check: v1 = blocks only (today); v2 = also refuses to draw or let go when the companion / a golem / a villager is near the arrow's arc (up to 4 blocks past the target)." },
+  { "path": "tactics.bow_safety.margin", "schema": { "type": "number", "minimum": 0.3, "maximum": 2.5 }, "default": 1.0, "description": "v2 only: how many blocks a friend's body is grown by when checking the arc (larger = safer, fewer shots)." },
+  { "path": "tactics.bow_safety.hold_ms", "schema": { "type": "integer", "minimum": 0, "maximum": 4000 }, "default": 1500, "description": "v2 only: how long a drawn bow (single-shot path: bow duel without shield timing, flyers, walkers) is held and re-aimed waiting for the companion to leave the line before the draw is cancelled." }
+ ]
+}

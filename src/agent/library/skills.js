@@ -676,6 +676,16 @@ function aimPoint(entity) {
     return entity.position.offset(0, (entity.height ?? 1.8) * 0.65, 0);
 }
 
+// (lab) tactics.bow_safety: the bow's friend check (pieces/bow-safety). v1 = today's: every target is fair, and the
+// arrow is let go when the draw ends. v2 also keeps the companion, golems and villagers out of the line of fire.
+const BOW_V1 = { clear: () => true, release: (bot) => { bot.deactivateItem(); return true; }, drop: (bot) => bot.deactivateItem() };
+const bowSafety = () => pieces.pick('tactics.bow_safety', BOW_V1);
+const FIGHT_BOW_HOLD = () => Number(pieces.opt('tactics.bow_safety.hold_ms') ?? 0);
+async function letGo(bot, entity, ctx) {
+    const r = bowSafety().release(bot, entity, ctx);
+    return r?.then ? await r : r;
+}
+
 /**
  * Draws the bow fully and shoots one arrow at the entity, leading it by how it moved while the bow was drawn.
  * Returns false when no shot could be made.
@@ -713,9 +723,13 @@ async function shootArrow(bot, entity) {
     }
     if (aim) await bot.look(aim.yaw, aim.pitch, true);
     await new Promise(resolve => setTimeout(resolve, 100));
-    bot.deactivateItem();
+    const shot = await letGo(bot, entity, { held: Date.now() - start, reaim: async () => {
+        if (!entityAlive(bot, entity)) return;
+        const a = bowAim(bot, aimPoint(entity));
+        if (a) { aim = a; await bot.look(a.yaw, a.pitch, true); }
+    } });
     await new Promise(resolve => setTimeout(resolve, 150));
-    return !!aim;
+    return !!aim && !!shot;
 }
 
 /**
@@ -728,7 +742,7 @@ async function shootUntilDead(bot, entity, melee_range = 0, look_for_shot = true
         if (bot.interrupt_code) return 'interrupted';
         if (!hasBow(bot)) return 'blocked';
         if (melee_range && bot.entity.position.distanceTo(entity.position) < melee_range) return 'close';
-        if (!clearShot(bot, aimPoint(entity)) || !bowAim(bot, aimPoint(entity))) {
+        if (!clearShot(bot, aimPoint(entity)) || !bowAim(bot, aimPoint(entity)) || !bowSafety().clear(bot, entity)) {
             // step to another spot nearby and look again
             if (!look_for_shot || ++blocked > 8) return 'blocked';
             const p = bot.entity.position;
@@ -908,7 +922,8 @@ export async function shootFlyers(bot, retreat_health = 0, walkers = false) {
         if (walkers && walkerArrives(bot)) { await weaponInHand(bot); return stop('close'); }
         // (y2e) an archer that has the bot in sight is answered from behind the shield, not with the back to it
         if (walkers && archersInSight(bot, 32).length && !creeperComing(bot)) return stop('close');
-        const target = (walkers ? walkersToShoot(bot)[0] : null) ?? flyersInSight(bot, 56)[0];
+        const fair = (e) => bowSafety().clear(bot, e); // (lab) bow_safety: v1 every one
+        const target = (walkers ? walkersToShoot(bot).find(fair) : null) ?? flyersInSight(bot, 56).find(fair);
         if (!target) return stop('done');
         if (!bowAim(bot, aimPoint(target))) {
             // out of the bow's reach: wait a moment for it to come nearer, and give up if it does not
@@ -990,7 +1005,7 @@ async function archerDuel(bot, wanted = null, range = 40, retreat_health = 0, al
     };
     bot.on('entityHurt', onHurt);
     const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-    const lower = () => { if (hand !== 'none') { bot.deactivateItem(); hand = 'none'; } };
+    const lower = () => { if (hand !== 'none') { if (hand === 'draw') bowSafety().drop(bot, target); else bot.deactivateItem(); hand = 'none'; } }; // (lab) bow_safety: a draw put down
     const finish = (outcome) => {
         bot.off('entityHurt', onHurt);
         lower();
@@ -1077,8 +1092,10 @@ async function archerDuel(bot, wanted = null, range = 40, retreat_health = 0, al
                 }
                 if (aim) await bot.look(aim.yaw, aim.pitch, true);
                 if (held >= 1100 || due <= GUARD || !entityAlive(bot, target)) {
-                    bot.deactivateItem(); hand = 'none';
-                    if (aim) {
+                    const shot = await letGo(bot, target, { held, hold: due > GUARD && entityAlive(bot, target) && held < 1100 + FIGHT_BOW_HOLD() });
+                    if (shot === 'hold') { await sleep(50); continue; }
+                    hand = 'none';
+                    if (aim && shot) {
                         shots++; last_shot = now;
                         // only count full-power shots toward miss detection; interrupted partial draws under fire are expected
                         if (target && held >= 800) {
@@ -1109,11 +1126,11 @@ async function archerDuel(bot, wanted = null, range = 40, retreat_health = 0, al
                 }
                 else {
                     bot.setControlState('back', false);
-                    let hittable = archers.filter(e => !bad_targets.has(e.id) && canHitWithBow(bot, duelPoint(bot, e), 3, true));
+                    let hittable = archers.filter(e => !bad_targets.has(e.id) && canHitWithBow(bot, duelPoint(bot, e), 3, true) && bowSafety().clear(bot, e));
                     if (!hittable.length) {
                         if (allow_reposition) return finish('reposition');
                         // nowhere better to reposition: fall back to any bowAim target instead of dropping the shield in a loop
-                        hittable = archers.filter(e => bowAim(bot, duelPoint(bot, e)));
+                        hittable = archers.filter(e => bowAim(bot, duelPoint(bot, e)) && bowSafety().clear(bot, e));
                     }
                     if (!target || !hittable.includes(target)) {
                         target = wanted && hittable.includes(wanted) ? wanted : hittable[0] ?? null;
