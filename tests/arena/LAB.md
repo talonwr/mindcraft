@@ -99,7 +99,7 @@ settings and full-run score.
 
 ## Guardrails
 
-- The exam (held-out seeds, the group's trials x 1, mbp-boss only) runs for each group's new best and the best before it,
+- The exam (held-out seeds, the group's trials x 1, mbp-boss only, every other mbp-boss chunk while exams wait) runs for each group's new best and the best before it,
   queued by the loop itself; its lines stay in `exam.jsonl` and never feed a keep / revert decision. Only `lab_health` shows it
   (`exam: [{batch, vs, mean, ci, wmean, at}]`; a problem when the new best's CI upper bound is below 0), and an
   `exam-done` event wakes the lab manager. The Tester never sees it (status, history, results, options, `events --no-exam`).

@@ -56,8 +56,10 @@ import { trialScore, trialScores, NORTH } from './score.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, '../..');
 const argv = { poll: 30, 'max-hours': 72, 'stall-minutes': 45, 'screen-chunk': 25, 'full-chunk': 48, 'screen-margin': 0.01, 'max-waiting': 3, 'max-fulls': 2,
-    'medium-chunk': 25, 'max-mediums': 4, 'medium-margin': 0, 'medium-ci-floor': -0.04, 'exam-chunk': 48, 'exam-order': 'after-fulls', 'group-weights': 'loss' };
-// per group: max-waiting, max-fulls, max-mediums apply to each group on its own (every group is its own climb) // (Red 2026-12-22: running fulls first; an exam waits behind them)
+    'medium-chunk': 25, 'max-mediums': 4, 'medium-margin': 0, 'medium-ci-floor': -0.04, 'exam-chunk': 48, 'exam-order': 'interleave', 'group-weights': 'loss' };
+// per group: max-waiting, max-fulls, max-mediums apply to each group on its own (every group is its own climb)
+// exam-order (2026-12-23): interleave (default) = on the exam worker every other chunk is an exam chunk while exams wait;
+// after-fulls starved them (some group always has a full chunk queued, so 81 exam chunks got no machine time); first = exams first
 // medium pass: paired mean > medium-margin AND weighted > medium-margin AND the 95% CI's lower bound > medium-ci-floor.
 // Why -0.04 and not -0.01: a medium fight's paired difference has sd ~0.33 on these trials (measured 2026-12-22 on
 // loop-0015 / loop-0032's full fights vs the reference, same seeds, mid-range trials), so over 300 trials the CI is
@@ -474,6 +476,7 @@ function startChunk(w, b, stage, c) {
     if (stage === 'medium' && B.status === 'medium-queued') { B.status = 'medium-running'; B.medium_started ??= now(); }
     if (stage === 'full' && B.status === 'full-queued') { B.status = 'full-running'; B.full_started ??= now(); }
     running.set(w.name, { batch: b, stage, n: c.n, started: Date.now() });
+    (S.exam_turn ??= {})[w.name] = stage === 'exam'; // --exam-order interleave: what this worker ran last
     // (groups) the fair share: fights handed out per group (its batches, their extras and exam jobs)
     const sg = groupOfBatch(B); if (sg && S.groups[sg]) S.groups[sg].served = (S.groups[sg].served ?? 0) + c.ids.length * (stage === 'full' ? FULL_REPEATS : stage === 'exam' ? EXAM_REPEATS : 1);
     log(`${w.name}: ${b}${sg ? ` [${sg}]` : ''} ${stage} chunk ${c.n} (${c.ids.length} trials${stage === 'full' ? ` x ${FULL_REPEATS}` : ''}) on ${w.arenas} arenas`);
@@ -623,8 +626,10 @@ function scoreJs(b, vs) { // score.js's own view, for the ledger (it reads every
 // When a batch becomes the incumbent (and once for the incumbent the loop starts with), the new incumbent and the one
 // before it (when it lacks exam fights) run the exam: the whole suite x suite.json exam.repeats on the exam seed set,
 // on the fulls worker only (mbp-boss), as exam jobs: batch "<prefix>-exam-<owner>-<k>" with the owner's settings, its
-// own chunks (bulk.js --exam), handed out like extras (--exam-order first: right after the worker's own extras;
-// after-fulls: after its full chunks). Their lines go to results/<job>/exam.jsonl, never trials.jsonl: nothing that
+// own chunks (bulk.js --exam), handed out like extras (--exam-order interleave, the default: every other chunk on that
+// worker while exams wait; first: right after the worker's own extras; after-fulls: once no full chunk waits, which
+// with the groups never happens). Pinned to one machine because the exam pair (new best vs the best before) is
+// compared machine for machine (paired()). Their lines go to results/<job>/exam.jsonl, never trials.jsonl: nothing that
 // judges a batch (paired() over trials.jsonl, evaluate) reads them. Both done -> {event: 'exam-done', batch, vs, n,
 // mean, ci, wmean} in events.jsonl + the ledger (machine-matched paired, as paired(); vs null: the batch's own scores,
 // absolute: true). lab.js shows it only in health (the lab manager's), never to the Tester.
@@ -848,14 +853,16 @@ function nextChunk(w) {
         if (['full-queued', 'full-running'].includes(B.status)) for (const c of B.stages.full.chunks) if (c.state === 'queued') q.fulls.push([B.id, 'full', c]);
     }
     if (extras.length) return extras[0]; // a worker's own extras first: comparisons wait on them
-    if (exams.length && argv['exam-order'] !== 'after-fulls') return exams[0]; // (extras-like; only on its own worker)
-    if (baseline) return baseline; // the first incumbent's screen before anything is judged against it
+    if (exams.length && argv['exam-order'] === 'first') return exams[0]; // (extras-like; only on its own worker)
+    if (baseline) return baseline;
+    // interleave: the worker's last chunk was not an exam -> an exam now (exam, other, exam, other ... while exams wait)
+    if (exams.length && argv['exam-order'] === 'interleave' && !S.exam_turn?.[w.name]) return exams[0]; // the first incumbent's screen before anything is judged against it
     const canFull = fullOK(w);
     // within the picked group: the fulls worker fulls, then mediums, then screens; the others mediums (worth more than a new screen), screens
     const order = w.prefer === 'full' ? ['fulls', 'mediums', 'screens'] : ['mediums', 'screens', 'fulls'];
     const usable = (k) => k !== 'fulls' || canFull;
     // the exams (after-fulls) on the fulls worker: once no group has a full chunk waiting
-    if (exams.length && !(canFull && Object.values(per).some(q => q.fulls.length))) return exams[0];
+    if (exams.length && argv['exam-order'] === 'after-fulls' && !(canFull && Object.values(per).some(q => q.fulls.length))) return exams[0];
     const gs = Object.keys(per).filter(g => order.some(k => usable(k) && per[g][k].length));
     if (!gs.length) return exams[0] ?? null;
     const g = pickGroup(gs);
@@ -1162,11 +1169,12 @@ if (argv.plan) {
         console.log(`${g}: weight ${groupWeight(g).toFixed(3)} (incumbent ${incG(g).id} loses ${groupLoss(g).toFixed(3)} a trial); screens ${q(['screen-queued', 'screening'])}; mediums ${q(['medium-queued', 'medium-running'])}; fulls ${q(['full-queued', 'full-running'])}; waiting-full ${q(['waiting-full'])}`);
         console.log(`   incumbent extras: screen ${ex('screen')}; medium ${ex('medium')}`);
     }
-    const order = []; const W = { name: PRIMARY?.name ?? 'primary', prefer: 'full' }, saved = JSON.parse(JSON.stringify(Object.fromEntries(GROUP_NAMES.map(g => [g, S.groups[g].served ?? 0]))));
-    for (let i = 0; i < 12; i++) { const nx = nextChunk(W); if (!nx) break; const B = S.batches[nx[0]]; nx[2].state = 'running'; const g = groupOfBatch(B); if (g) S.groups[g].served = (S.groups[g].served ?? 0) + nx[2].ids.length * (nx[1] === 'full' ? FULL_REPEATS : 1); order.push(`${nx[0]}${g ? `[${g}]` : ''}/${nx[1]}#${nx[2].n}`); }
+    const order = []; const W = { name: PRIMARY?.name ?? 'primary', prefer: 'full' }, saved = JSON.parse(JSON.stringify(Object.fromEntries(GROUP_NAMES.map(g => [g, S.groups[g].served ?? 0])))), savedTurn = S.exam_turn?.[W.name];
+    for (let i = 0; i < 12; i++) { const nx = nextChunk(W); if (!nx) break; const B = S.batches[nx[0]]; nx[2].state = 'running'; (S.exam_turn ??= {})[W.name] = nx[1] === 'exam'; const g = groupOfBatch(B); if (g) S.groups[g].served = (S.groups[g].served ?? 0) + nx[2].ids.length * (nx[1] === 'full' ? FULL_REPEATS : 1); order.push(`${nx[0]}${g ? `[${g}]` : ''}/${nx[1]}#${nx[2].n}`); }
     console.log(`the fulls worker's next chunks: ${order.join(', ')}`);
     for (const B of Object.values(S.batches)) for (const st of Object.values(B.stages)) for (const c of st.chunks) if (c.state === 'running') c.state = 'queued';
     for (const g of GROUP_NAMES) S.groups[g].served = saved[g];
+    S.exam_turn[W.name] = savedTurn;
     save(); process.exit(0);
 }
 const live = [];

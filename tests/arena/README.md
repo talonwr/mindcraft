@@ -198,8 +198,8 @@ paired mean > 0, weighted > 0 and 95% CI lower bound > `--medium-ci-floor` -0.04
 (score.js's t interval, over full-stage lines only: screen lines in the same batch folder are left out) is above 0
 and the weighted difference is positive. The exam (suite.json `exam`): each new incumbent and the one before it (once at
 start for the incumbent then) run the whole suite x 1 on the exam seeds as exam jobs (`loop-exam-<batch>-<k>`, bulk.js
-`--exam`, fulls worker only, handed out right after its extras; `--exam-order after-fulls` puts them after its full
-chunks) into `results/<job>/exam.jsonl`; both done -> `exam-done` event. Never read by any keep / revert decision.
+`--exam`, fulls worker only, every other chunk there while exams wait (`--exam-order interleave`, default; `first`:
+right after its extras; `after-fulls`: after its full chunks, which starves them while any group has a full queued)) into `results/<job>/exam.jsonl`; both done -> `exam-done` event. Never read by any keep / revert decision.
 Workers (`workers.json`): mbp-boss (always, 6 arenas, prefers full chunks), mini (local, `~/red/arena-worker`,
 22:30-06:30 only, 2 arenas, server 46590 / RCON 46600, slots 41-42; start only with memory free >= 40%), mbp14
 (`~/red-arena`, portable Node 22 + Temurin 21, no Homebrew; 22:30-06:30, on AC, no input for 10 min, 3 arenas).
