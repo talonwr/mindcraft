@@ -114,7 +114,7 @@ function speedFor(held) {
 
 /** Along where the bot looks now, with the bow drawn `held` ms: no friend in the way. */
 function lookClear(bot, entity, held) {
-    const reach = entity?.position ? reachFor(bot, entity) : 30;
+    const reach = entity?.position ? reachFor(bot, entity) : 40;
     return !friendOnArc(bot, bot.entity.yaw, bot.entity.pitch, speedFor(held), reach);
 }
 
@@ -132,6 +132,7 @@ function cancelDraw(bot) {
 
 /** v2 drop: a draw ended early (the duel stopping, the shield going up): let go only when no friend is in the line. */
 function drop(bot, entity) {
+    bot._bow_target = { entity, at: Date.now() };
     if (lookClear(bot, entity, 1100)) return bot.deactivateItem();
     note('draw put down without an arrow: a friend in the line');
     cancelDraw(bot);
@@ -142,6 +143,7 @@ function drop(bot, entity) {
  * reaim (async fn: waits here up to hold_ms, re-aiming, until the line clears) }.
  */
 async function release(bot, entity, ctx = {}) {
+    bot._bow_target = { entity, at: Date.now() };
     const began = Date.now(), held0 = ctx.held ?? 1100;
     while (true) {
         const held = held0 + (Date.now() - began);
@@ -155,6 +157,32 @@ async function release(bot, entity, ctx = {}) {
     cancelDraw(bot);
     await sleep(50);
     return false;
+}
+
+/**
+ * The last guard, under every caller: with v2, a drawn bow is let go (bot.deactivateItem) only when no friend is on
+ * the arc along where the bot looks; else the draw is put down without an arrow. This covers the releases no
+ * caller checks (a duel or a shot cut short by an interrupt, a reflex lowering what is held).
+ */
+export function install(bot) {
+    if (opt('tactics.bow_safety.version') !== 'v2') return;
+    const act = bot.activateItem, deact = bot.deactivateItem;
+    let drawn_at = 0;
+    bot.activateItem = function (offHand = false, ...a) {
+        if (!offHand) drawn_at = bot.heldItem?.name === 'bow' ? Date.now() : 0;
+        return act.call(this, offHand, ...a);
+    };
+    bot.deactivateItem = function (...a) {
+        const held = drawn_at ? Date.now() - drawn_at : 0;
+        drawn_at = 0;
+        if (held && bot.heldItem?.name === 'bow' && !lookClear(bot, Date.now() - (bot._bow_target?.at ?? 0) < 3000 ? bot._bow_target.entity : null, held)) {
+            note('a release with a friend in the line put down without an arrow');
+            const slot = bot.quickBarSlot ?? 0;
+            try { bot.setQuickBarSlot((slot + 1) % 9); return deact.apply(this, a); }
+            finally { try { bot.setQuickBarSlot(slot); } catch (err) { /* gone */ } }
+        }
+        return deact.apply(this, a);
+    };
 }
 
 export const versions = {
