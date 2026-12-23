@@ -4454,6 +4454,68 @@ export async function leading(bot, player, fn, options = {}) {
     }
 }
 
+// (jitter) "when you are going to a destination you keep on jumping back and forth then going" (Talon, of RED).
+// The pathfinder searches a few milliseconds a tick and, until its search is done, walks the best guess so far:
+// the way to whichever node yet seen is nearest the goal as the crow flies. That node jumps from one branch of
+// the search to another as the search spreads (straight at the hill in the way, then round its left end, then its
+// right), and each tick the bot was turned onto the new guess: back and forth, hopping, until the search ended
+// and it went. It happened at the start of every walk, the search being started over from nothing just after
+// goToGoal had found the whole way to choose the movements by, and after every plan made again on the way
+// (a block changed, an enemy came onto the way, the end of a search that ran out of time).
+// Here, while a search runs, the bot keeps to the way it is on: the whole way already found when there is one
+// (seed), or the guess it is following. A newer guess replaces it only if it goes on the same way (its next
+// steps are the bot's next steps), if it comes much nearer the goal (a change of mind worth turning for), or
+// once the way being followed is walked to its end. A search that is done is taken as it is.
+// And no sprint with jumps (hopRun) while a search runs: every result it hands out, the same way or not, drops
+// the jump the bot is in (hop), and a bot in the air above its next node does not count it reached. It came down
+// past it, and turned back for it: the hop back and forth at the start of a walk.
+// The guess is changed in the 'path_update' listener: the pathfinder hands its result out there and then walks
+// that same array (results.path).
+export const HOLD_WAY = {
+    better_by: 10,   // a guess whose end is this much nearer the goal (by the goal's heuristic) is turned for
+    seed_from: 0.5,  // the seed is used only with the bot within this of where it was searched from
+};
+export function holdTheWay(bot, goal, seed = null) {
+    let walking = null; // the array the pathfinder walks, shortened by it as nodes are reached
+    let first = true;
+    const hops = bot.pathfinder.sprintJump;
+    const searching = (yes) => { if (hops !== undefined) bot.pathfinder.sprintJump = yes ? false : hops; };
+    const copy = (nodes) => nodes.map(n => Object.assign(Object.create(Object.getPrototypeOf(n)), n,
+        { toBreak: n.toBreak.slice(), toPlace: n.toPlace.slice() }));
+    const endH = (nodes) => nodes.length ? goal.heuristic(nodes[nodes.length - 1]) : Infinity;
+    const onReset = () => { walking = null; }; // the way was given up on, for a reason: the next search starts afresh
+    const onUpdate = (results) => {
+        const guess = results?.path;
+        if (!Array.isArray(guess)) return;
+        const was_first = first;
+        first = false;
+        searching(results.status === 'partial');
+        if (results.status !== 'partial') { walking = guess.length ? guess : null; return; }
+        if (was_first && seed && seed.path.length && bot.pathfinder.movements === seed.movements &&
+            bot.entity.position.distanceTo(seed.from) <= HOLD_WAY.seed_from) {
+            guess.splice(0, guess.length, ...copy(seed.path));
+            walking = guess;
+            return;
+        }
+        if (walking?.length && walking !== guess) {
+            const next = walking[0].hash;
+            const same_way = guess.length > 0 && (guess.slice(0, 3).some(n => n.hash === next) ||
+                walking.slice(0, 3).some(n => n.hash === guess[0].hash));
+            const much_nearer = endH(guess) < endH(walking) - HOLD_WAY.better_by;
+            if (!same_way && !much_nearer) guess.splice(0, guess.length, ...walking);
+        }
+        walking = guess.length ? guess : null;
+    };
+    // first in line, before goto's own listener: it is to see the path that will be walked
+    bot.prependListener('path_update', onUpdate);
+    bot.on('path_reset', onReset);
+    return () => {
+        bot.removeListener('path_update', onUpdate);
+        bot.removeListener('path_reset', onReset);
+        searching(false);
+    };
+}
+
 export async function goToGoal(bot, goal) {
     /**
      * Navigate to the given goal. Use doors and attempt minimally destructive movements.
@@ -4575,6 +4637,13 @@ export async function goToGoal(bot, goal) {
         }
     }
     let lead_movements = null;
+    // (jitter) the whole way the search that chose the movements found, from here: the first steps of the walk
+    const seed_from = bot.entity.position.clone();
+    let seed = null;
+    const seedIf = (result, movements) => {
+        if (result?.status === 'success' && result.path.length) seed = { path: result.path, movements, from: seed_from };
+        return result;
+    };
     if (lead) {
         // a way a player can follow without a block dug; failing that (proven, not a search out of time) one
         // that digs 2 high passages
@@ -4586,10 +4655,12 @@ export async function goToGoal(bot, goal) {
         }
         else {
             lead_movements = leadWalk;
+            seedIf(walk, leadWalk);
             log(bot, walk?.status === 'success' ? `Found a path ${lead.player} can follow.` : `Leading ${lead.player} on foot, the rest of the way is found as you go.`);
         }
     }
     const intact = (lead || bot.entity.isInWater) ? null : await searchPath(bot, intactMovements, goal, pathfind_timeout / 2);
+    if (intact?.status === 'success') seedIf(intact, intactMovements);
     // (or by one that crosses farmland at all: the search may have put a block down in the field to step on)
     const over_farmland = intact?.status === 'success' && intact.path.some(move => move.trampling ||
         bot.blockAt(new Vec3(move.x, move.y - 1, move.z), false)?.name === 'farmland');
@@ -4597,7 +4668,7 @@ export async function goToGoal(bot, goal) {
         final_movements = lead_movements;
     }
     else if (over_farmland &&
-        (await searchPath(bot, traceless, goal, pathfind_timeout)).status === 'success') {
+        seedIf(await searchPath(bot, traceless, goal, pathfind_timeout), traceless).status === 'success') {
         final_movements = traceless;
         log(bot, `Found a path that leaves everything as it is.`);
     }
@@ -4605,11 +4676,11 @@ export async function goToGoal(bot, goal) {
         final_movements = intactMovements;
         log(bot, `Found a path that breaks no blocks.`);
     }
-    else if ((await searchPath(bot, nonDestructiveMovements, goal, search_ms)).status === 'success') {
+    else if (seedIf(await searchPath(bot, nonDestructiveMovements, goal, search_ms), nonDestructiveMovements).status === 'success') {
         final_movements = nonDestructiveMovements;
         log(bot, `Found non-destructive path.`);
     }
-    else if (bot.pathfinder.getPathTo(destructiveMovements, goal, pathfind_timeout).status === 'success') {
+    else if (seedIf(bot.pathfinder.getPathTo(destructiveMovements, goal, pathfind_timeout), destructiveMovements).status === 'success') {
         log(bot, `Found destructive path.`);
     }
     else {
@@ -4700,6 +4771,7 @@ export async function goToGoal(bot, goal) {
 
     prof_t1 = Date.now();
     bot.pathfinder.setMovements(final_movements);
+    const releaseWay = holdTheWay(bot, goal, seed?.movements === final_movements ? seed : null);
     const remaining = () => goal.heuristic(bot.entity.position.floored());
     let closest = remaining();
     let swam_to_shore = false;
@@ -4768,6 +4840,7 @@ export async function goToGoal(bot, goal) {
         if (leadInterval) clearInterval(leadInterval);
         bot.removeListener('diggingCompleted', onDigCompleted);
         bot.removeListener('path_reset', onPathReset);
+        releaseWay();
         pfProfile(bot, 'goToGoal', prof_t0, prof_t1, prof_from, prof_before);
     }
 }
