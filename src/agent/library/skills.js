@@ -4296,12 +4296,175 @@ export function threatCostAt(list, x, y, z) {
     return Math.min(cost, 40); // a step over 100 is no step at all to the search
 }
 
+// (lead) Overland. A walk went the way the search found cheapest, and to the search a block of a cave or a tunnel
+// it dug was as good as a block of open ground: RED wound through cave after cave and dug through hills, and
+// Talon, behind it, could not follow ("you need to prefer overland WAY over caves"). Here every block a step
+// passes through is dearer the less sky it sees. The sky light of a block is 15 under open sky, a little less
+// under leaves or beside a wall, and falls to 0 in a cave: steps in the light cost nothing more, steps in the
+// dark up to dark_step a block (twice or three times a step), and cave_air (carved caves) a little more again.
+// A block to be dug has no light of its own: it is counted with the light of the open block over it, so a
+// block dug out of a wall on the surface is cheap and a tunnel into a hill is not. Underground is dear,
+// never forbidden: with no way over the top, the walk still goes under.
+export const OVERLAND = {
+    dark_step: 4,      // the most a block in the dark adds, about ten times what the step itself costs
+    light_free: 12,    // a block with at least this much sky light costs nothing more
+    light_dark: 3,     // and one with this little or less costs all of dark_step
+    cave_air: 1,
+    dig_cost: 3,       // the digCost of the destructive search (was 1): a dug block costs 3x its labor
+    lead_dig_cost: 8,  // and of the lead search that may dig, when there is no way without
+};
+const isRoof = (b) => b && b.boundingBox === 'block' && !/leaves|_log$|_stem$|mushroom_block|bamboo/.test(b.name);
+/**
+ * The overland step cost for a search: a function of a block (what exclusionAreasStep is given) to what passing
+ * through it costs more for the dark. blockAt(x, y, z) gives the block at a place, or null where it is not loaded.
+ * light_ok false: the sky light is not to be trusted, and a block counts as dark when a roof (a solid block that
+ * is not leaves or a log) stands over it within 24 blocks.
+ */
+export function overlandStep(blockAt, light_ok = true) {
+    const cache = new Map();
+    const roofed = new Map();
+    const roofOver = (x, y, z) => { // a roof somewhere over the block at x, y, z within 24 blocks
+        const key = `${x},${y},${z}`;
+        if (roofed.has(key)) return roofed.get(key);
+        let found = false;
+        const seen = [];
+        for (let dy = 1; dy <= 24; dy++) {
+            const k = `${x},${y + dy - 1},${z}`;
+            if (dy > 1 && roofed.has(k)) { found = roofed.get(k); break; }
+            seen.push(k);
+            const b = blockAt(x, y + dy, z);
+            if (!b) break;
+            if (isRoof(b)) { found = true; break; }
+        }
+        for (const k of seen) roofed.set(k, found);
+        return found;
+    };
+    const skyOf = (block, x, y, z) => {
+        if (!light_ok) return roofOver(x, y, z) ? 0 : 15;
+        if (block.boundingBox !== 'block') return block.skyLight ?? 15;
+        // a solid block, to be dug: the light of the first open block over it, a level less for each block between
+        for (let dy = 1; dy <= 4; dy++) {
+            const b = blockAt(x, y + dy, z);
+            if (!b) return 15;
+            if (b.boundingBox !== 'block') return Math.max(0, (b.skyLight ?? 15) - (dy - 1));
+        }
+        return 0;
+    };
+    const span = OVERLAND.light_free - OVERLAND.light_dark;
+    return (block) => {
+        const pos = block?.position;
+        if (!pos) return 0;
+        const key = `${pos.x},${pos.y},${pos.z}`;
+        const known = cache.get(key);
+        if (known !== undefined) return known;
+        const sky = skyOf(block, pos.x, pos.y, pos.z);
+        const dark = Math.min(1, Math.max(0, (OVERLAND.light_free - sky) / span));
+        const cost = OVERLAND.dark_step * dark + (block.name === 'cave_air' ? OVERLAND.cave_air : 0);
+        cache.set(key, cost);
+        return cost;
+    };
+}
+/**
+ * Whether the sky light the bot has of the world can be believed: a column near the bot that is open to the sky
+ * from the bot's height up has sky light 15 in it. One with 0 means the light was never sent.
+ */
+function skyLightTrustworthy(bot) {
+    const at = bot.entity.position.floored();
+    for (let dx = -16; dx <= 16; dx += 8) {
+        for (let dz = -16; dz <= 16; dz += 8) {
+            let open = true;
+            let first = null;
+            for (let dy = 1; dy <= 48 && open; dy++) {
+                const b = bot.blockAt(new Vec3(at.x + dx, at.y + dy, at.z + dz), false);
+                if (!b) { if (dy === 1) open = false; break; }
+                if (b.boundingBox !== 'empty' || b.name === 'water') open = false;
+                else if (!first) first = b;
+            }
+            if (open && first) return (first.skyLight ?? 0) >= 12;
+        }
+    }
+    return true; // no open column nearby to tell by
+}
+/** The overland step cost for this bot's world now, or null where there is no sky (the Nether, the End). */
+function overlandStepFor(bot) {
+    const dimension = String(bot.game?.dimension ?? 'overworld');
+    if (!dimension.includes('overworld')) return null;
+    return overlandStep((x, y, z) => bot.blockAt(new Vec3(x, y, z), false), skyLightTrustworthy(bot));
+}
+
+// (lead) Leading a player: the walk is one a player on foot can keep up with and follow step for step. See leading.
+export const LEAD = {
+    far: 9,              // wait when the player is further than this, or out of sight
+    near: 4.5,           // and go on when they are this close again
+    give_up_ms: 120000,  // stop when they have not caught up in this long
+    max_drop: 3,         // never a drop deeper than a player takes without hurt
+};
+/**
+ * The movements of a walk that leads a player: walking pace, no jumps over gaps, nothing placed, no drop a
+ * player would not take, and digging (with dig) dear and only where the search finds no way without. A dig is of
+ * the blocks of a move: the feet and the head, so what is dug is a passage two high a player walks through.
+ * Never a dig straight down (a shaft is one way only).
+ */
+export function leadMovements(bot, dig, max_drop = LEAD.max_drop) {
+    const m = new pf.Movements(bot);
+    m.allowSprinting = false;
+    m.allowParkour = false;
+    m.allow1by1towers = false;
+    m.scafoldingBlocks = [];
+    m.maxDropDown = max_drop;
+    m.infiniteLiquidDropdownDistance = false;
+    m.canDig = dig;
+    m.digCost = OVERLAND.lead_dig_cost;
+    if (dig) {
+        const getMoveDown = m.getMoveDown.bind(m);
+        m.getMoveDown = (node, neighbors) => {
+            const before = neighbors.length;
+            getMoveDown(node, neighbors);
+            if (neighbors.length > before && neighbors[before].toBreak?.length) neighbors.length = before;
+        };
+    }
+    return m;
+}
+/**
+ * Run fn (a walk: goToPosition, goToPlayer, goToNearestBlock...) leading the player named: walking, never
+ * sprinting, never further ahead of them than LEAD.far, overland, nothing dug where a way without digging
+ * exists, nothing placed, no jumps over gaps. With no player named, fn is just run.
+ * @param {MinecraftBot} bot
+ * @param {string} player, the name of the player being led.
+ * @param {Function} fn, the walk.
+ * @param {Object} options, { far, near, give_up_ms, max_drop } in place of those of LEAD.
+ */
+export async function leading(bot, player, fn, options = {}) {
+    if (!player) return await fn();
+    if (player === bot.username) {
+        log(bot, `You can not lead yourself.`);
+        return false;
+    }
+    if (!bot.players[player]) {
+        log(bot, `Can not lead ${player}: there is no player of that name online.`);
+        return false;
+    }
+    const outer = bot.lead_walk;
+    bot.lead_walk = { ...LEAD, ...options, player, dug: false };
+    try {
+        return await fn();
+    } finally {
+        if (bot.lead_walk?.dug) log(bot, `Leading ${player}, there was no way without digging: dug only 2 high passages they can walk through.`);
+        bot.lead_walk = outer;
+    }
+}
+
 export async function goToGoal(bot, goal) {
     /**
      * Navigate to the given goal. Use doors and attempt minimally destructive movements.
+     * Inside skills.leading, the walk leads a player: see there.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {pf.goals.Goal} goal, the goal to navigate to.
      **/
+    // (lead) the player this walk leads, if any: see leading
+    const lead = bot.lead_walk ?? null;
+    // (and once the player has been given up on, no other walk of the same go: hops round, a second try)
+    if (lead?.gave_up) throw new Error(lead.gave_up);
     // (y1c) where the time of a walk goes, for the log: see pfProfile
     const prof_t0 = Date.now();
     const prof_from = bot.entity.position.clone();
@@ -4321,6 +4484,10 @@ export async function goToGoal(bot, goal) {
     nonDestructiveMovements.digCost = 10;
 
     const destructiveMovements = new pf.Movements(bot);
+    // (lead) digging is the way of last resort, not one a little shorter: see OVERLAND
+    destructiveMovements.digCost = OVERLAND.dig_cost;
+    const leadWalk = lead ? leadMovements(bot, false, lead.max_drop) : null;
+    const leadDig = lead ? leadMovements(bot, true, lead.max_drop) : null;
     // the blocks a search wanted to dig and could not, for want of a tool, and how often: said when no path is found
     const no_tool = new Map();
 
@@ -4332,7 +4499,7 @@ export async function goToGoal(bot, goal) {
             no_tool.set(block.name, (no_tool.get(block.name) ?? 0) + 1);
             return false;
         };
-        for (const movements of [nonDestructiveMovements, destructiveMovements]) {
+        for (const movements of [nonDestructiveMovements, destructiveMovements, leadDig].filter(Boolean)) {
             const safeToBreak = movements.safeToBreak.bind(movements);
             movements.safeToBreak = (block, ...rest) => safeToBreak(block, ...rest) && canHarvest(block);
         }
@@ -4364,13 +4531,72 @@ export async function goToGoal(bot, goal) {
     const threats = { list: threatsNear(bot), planned: [] };
     // (a block of a chunk that is not loaded has no position: the search reaches those on a walk of a few hundred blocks, and RED's whole body went down on one, 2026-12-17)
     const threatStep = (block) => threats.list.length && block?.position ? threatCostAt(threats.list, block.position.x, block.position.y, block.position.z) : 0;
-    for (const movements of [nonDestructiveMovements, destructiveMovements, intactMovements, traceless]) movements.exclusionAreasStep.push(threatStep);
+    // (lead) and the dark: see OVERLAND
+    const overland = overlandStepFor(bot);
+    for (const movements of [nonDestructiveMovements, destructiveMovements, intactMovements, traceless, leadWalk, leadDig].filter(Boolean)) {
+        movements.exclusionAreasStep.push(threatStep);
+        if (overland) movements.exclusionAreasStep.push(overland);
+    }
     threats.planned = threats.list;
-    const intact = bot.entity.isInWater ? null : await searchPath(bot, intactMovements, goal, pathfind_timeout / 2);
+    // (lead) the player is to be within reach before the walk starts
+    const leadGap = () => {
+        const e = lead ? bot.players[lead.player]?.entity : null;
+        return e && e.isValid !== false ? e.position.distanceTo(bot.entity.position) : Infinity;
+    };
+    let lead_paused = false;
+    let lead_gave_up = null;
+    let last_progress = Date.now(); // (see the stall watch below)
+    const waitForLead = async () => {
+        const began = Date.now();
+        const gap = leadGap();
+        bot.clearControlStates();
+        log(bot, gap === Infinity ? `Waiting for ${lead.player}: they are out of sight.` : `Waiting for ${lead.player} to catch up (${Math.round(gap)} blocks behind).`);
+        while (!bot.interrupt_code) {
+            if (leadGap() <= lead.near) break;
+            const e = bot.players[lead.player]?.entity;
+            if (e) bot.lookAt(e.position.offset(0, e.height ?? 1.62, 0)).catch(() => {});
+            last_progress = Date.now();
+            if (Date.now() - began > lead.give_up_ms) {
+                const p = bot.entity.position.floored();
+                lead.gave_up = `${lead.player} did not catch up in ${Math.round(lead.give_up_ms / 1000)} seconds, stopped at ${p} to wait for them instead of going on without them`;
+                lead_gave_up = new Error(lead.gave_up);
+                break;
+            }
+            await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        lead_paused = false;
+    };
+    if (lead) {
+        bot.setControlState('sprint', false);
+        if (leadGap() > lead.far) {
+            await waitForLead();
+            if (lead_gave_up) throw lead_gave_up;
+            if (bot.interrupt_code) return false;
+        }
+    }
+    let lead_movements = null;
+    if (lead) {
+        // a way a player can follow without a block dug; failing that (proven, not a search out of time) one
+        // that digs 2 high passages
+        const walk = await searchPath(bot, leadWalk, goal, pathfind_timeout * 2);
+        if (walk?.status === 'noPath') {
+            lead_movements = leadDig;
+            lead.dug = true;
+            log(bot, `No way there without digging that ${lead.player} can follow: digging only 2 high passages they can walk through.`);
+        }
+        else {
+            lead_movements = leadWalk;
+            log(bot, walk?.status === 'success' ? `Found a path ${lead.player} can follow.` : `Leading ${lead.player} on foot, the rest of the way is found as you go.`);
+        }
+    }
+    const intact = (lead || bot.entity.isInWater) ? null : await searchPath(bot, intactMovements, goal, pathfind_timeout / 2);
     // (or by one that crosses farmland at all: the search may have put a block down in the field to step on)
     const over_farmland = intact?.status === 'success' && intact.path.some(move => move.trampling ||
         bot.blockAt(new Vec3(move.x, move.y - 1, move.z), false)?.name === 'farmland');
-    if (over_farmland &&
+    if (lead_movements) {
+        final_movements = lead_movements;
+    }
+    else if (over_farmland &&
         (await searchPath(bot, traceless, goal, pathfind_timeout)).status === 'success') {
         final_movements = traceless;
         log(bot, `Found a path that leaves everything as it is.`);
@@ -4418,7 +4644,7 @@ export async function goToGoal(bot, goal) {
     const max_stalled_ms = 30000;
     const max_dig_ms = 60000; // one block can take a while, obsidian under water for example
     const itemCount = () => bot.inventory.items().reduce((sum, item) => sum + item.count, 0);
-    let last_progress = Date.now();
+    last_progress = Date.now();
     let last_pos = bot.entity.position.clone();
     let last_item_count = itemCount();
     let dig_block = null;
@@ -4461,6 +4687,17 @@ export async function goToGoal(bot, goal) {
         }
     } catch (err) { console.error('threat watch:', err.message); } }, 250);
 
+    // (lead) the player has fallen behind or out of sight: stop at the next safe place (a dig or a jump is
+    // finished first) and wait for them, see the catch below
+    const leadInterval = lead ? setInterval(() => {
+        if (lead_paused || bot.interrupt_code) return;
+        if (leadGap() > lead.far) {
+            lead_paused = true;
+            bot.pathfinder.stop();
+        }
+        else if (bot.getControlState('sprint')) bot.setControlState('sprint', false);
+    }, 250) : null;
+
     prof_t1 = Date.now();
     bot.pathfinder.setMovements(final_movements);
     const remaining = () => goal.heuristic(bot.entity.position.floored());
@@ -4477,6 +4714,24 @@ export async function goToGoal(bot, goal) {
                 // stop it, or it goes on steering the bot while this skill has returned and the next one is running
                 bot.pathfinder.setGoal(null);
                 if (bot.interrupt_code || stuck_error) throw err;
+                // (lead) stopped to wait for the player: wait, then on from here
+                if (lead && lead_paused) {
+                    await waitForLead();
+                    if (lead_gave_up) throw lead_gave_up;
+                    if (bot.interrupt_code) throw err;
+                    stuck_resets = 0;
+                    closest = remaining();
+                    attempt = 0;
+                    continue;
+                }
+                // (lead) the way without digging ran out: on with the one that digs 2 high passages
+                if (lead && err.name === 'NoPath' && final_movements === leadWalk) {
+                    final_movements = leadDig;
+                    lead.dug = true;
+                    log(bot, `No way on without digging that ${lead.player} can follow: digging only 2 high passages they can walk through.`);
+                    bot.pathfinder.setMovements(leadDig);
+                    continue;
+                }
                 if (bot.entity.isInWater && !swam_to_shore) {
                     // the pathfinder can't climb out of water with steep sides, so swim to the bank and try once more from there
                     swam_to_shore = true;
@@ -4510,6 +4765,7 @@ export async function goToGoal(bot, goal) {
         clearInterval(doorCheckInterval);
         clearInterval(stallInterval);
         clearInterval(threatInterval);
+        if (leadInterval) clearInterval(leadInterval);
         bot.removeListener('diggingCompleted', onDigCompleted);
         bot.removeListener('path_reset', onPathReset);
         pfProfile(bot, 'goToGoal', prof_t0, prof_t1, prof_from, prof_before);
@@ -4868,7 +5124,8 @@ export async function goToPosition(bot, x, y, z, min_distance=2) {
         try {
             // far below and not far off: ask the search once, briefly. with no path, or a path that dives
             // further under water than one breath can cover, dig down in dry rock instead of diving into a flooded cave
-            if (above() > 16 && horizontal() <= 48 && bot.game.gameMode !== 'creative') {
+            // (lead) never when leading a player: a shaft is no way for them to follow, and the search digs only passages
+            if (above() > 16 && horizontal() <= 48 && bot.game.gameMode !== 'creative' && !bot.lead_walk) {
                 const quick = await searchPath(bot, new pf.Movements(bot), new pf.goals.GoalNear(x, y, z, min_distance), 1500);
                 const tooWet = quick?.status === 'success' && pathSubmergedRun(quick.path) > 12;
                 if ((quick?.status !== 'success' || tooWet) && !bot.interrupt_code) {
@@ -4883,8 +5140,8 @@ export async function goToPosition(bot, x, y, z, min_distance=2) {
             // cover the distance in shorter hops that only aim for the right x and z, then try for the exact spot again.
             const far = horizontal() > 32;
             // a goal far below is the same: the search does not get through that much rock in its time
-            const deep = above() > 8 && bot.game.gameMode !== 'creative' && !descended;
-            if ((!far && !deep) || bot.interrupt_code) throw err;
+            const deep = above() > 8 && bot.game.gameMode !== 'creative' && !descended && !bot.lead_walk;
+            if ((!far && !deep) || bot.interrupt_code || bot.lead_walk?.gave_up) throw err;
             if (far) {
                 log(bot, `No path all the way there yet (${err.message}), traveling closer in shorter hops.`);
                 try {
