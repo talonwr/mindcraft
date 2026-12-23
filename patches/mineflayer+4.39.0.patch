@@ -12,7 +12,7 @@ index fb2766a..0c2c635 100644
        }
        if (!windowCraftingTable.type.startsWith('minecraft:crafting')) {
 diff --git a/node_modules/mineflayer/lib/plugins/digging.js b/node_modules/mineflayer/lib/plugins/digging.js
-index 5ae5552..a545a4f 100644
+index 5ae5552..d4d8b09 100644
 --- a/node_modules/mineflayer/lib/plugins/digging.js
 +++ b/node_modules/mineflayer/lib/plugins/digging.js
 @@ -155,7 +155,23 @@ function inject (bot) {
@@ -39,8 +39,21 @@ index 5ae5552..a545a4f 100644
      }
  
      const eventName = `blockUpdate:${block.position}`
-@@ -244,6 +260,9 @@ function inject (bot) {
-       enchantments = enchantments.concat(helmetEnchantments)
+@@ -233,7 +249,7 @@ function inject (bot) {
+     const currentlyHeldItem = bot.heldItem
+     if (currentlyHeldItem) {
+       type = currentlyHeldItem.type
+-      enchantments = currentlyHeldItem.enchants
++      enchantments = Array.isArray(currentlyHeldItem.enchants) ? currentlyHeldItem.enchants : []
+     }
+ 
+     // Append helmet enchantments (because Aqua Affinity actually affects dig speed)
+@@ -241,9 +257,12 @@ function inject (bot) {
+     const headEquippedItem = bot.inventory.slots[headEquipmentSlot]
+     if (headEquippedItem) {
+       const helmetEnchantments = headEquippedItem.enchants
+-      enchantments = enchantments.concat(helmetEnchantments)
++      if (Array.isArray(helmetEnchantments)) enchantments = enchantments.concat(helmetEnchantments)
      }
  
 +    if (block.material === 'incorrect_for_wooden_tool')

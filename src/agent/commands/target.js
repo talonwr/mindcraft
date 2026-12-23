@@ -198,8 +198,8 @@ export function resolveTarget(bot, target, param = {}) {
 // Each is the param of one or more commands: it says which fields of a target that command accepts, and what the
 // target may turn out to be. A command imports the one it needs, for its params and to find the target with.
 export const CHEST = targetParam({
-    accepts: ['block_loc'], optional: true, blocks: ['chest', 'trapped_chest', 'barrel'], wanted: 'a chest or barrel',
-    description: 'Which chest. The nearest chest if left out.',
+    accepts: ['block_loc'], optional: true, blocks: (name) => ['chest', 'trapped_chest', 'barrel'].includes(name) || name === 'shulker_box' || name.endsWith('_shulker_box'), wanted: 'a chest, barrel or shulker box',
+    description: 'Which chest, barrel or shulker box. The nearest chest if left out.',
 });
 export const FURNACE = targetParam({
     accepts: ['block_loc'], optional: true, blocks: ['furnace', 'blast_furnace', 'smoker'], wanted: 'a furnace',

@@ -3393,8 +3393,18 @@ function chestCells(bot, chest) {
     return cells;
 }
 
-/** The block that keeps a chest shut, if any: a whole solid block on top of either half. */
+/** Shulker boxes, plain and in each colour: they open like a chest, from the side they face. */
+export function isShulkerBox(name) {
+    return typeof name === 'string' && (name === 'shulker_box' || name.endsWith('_shulker_box'));
+}
+
+/** The block that keeps a chest shut, if any: a whole solid block on top of either half. A shulker box is kept shut by anything solid on the side its lid faces. */
 function chestBlocker(bot, chest) {
+    if (isShulkerBox(chest.name)) {
+        const dir = { up: [0, 1, 0], down: [0, -1, 0], north: [0, 0, -1], south: [0, 0, 1], east: [1, 0, 0], west: [-1, 0, 0] }[chest.getProperties?.()?.facing ?? 'up'] ?? [0, 1, 0];
+        const lid = bot.blockAt(chest.position.offset(...dir));
+        return lid && lid.boundingBox === 'block' ? lid : null;
+    }
     for (const cell of chestCells(bot, chest)) {
         const above = bot.blockAt(cell.offset(0, 1, 0));
         const s = above?.shapes;
@@ -3406,7 +3416,7 @@ function chestBlocker(bot, chest) {
 
 /** The chests about, nearest first, a double chest once. */
 function nearbyChests(bot, range = 32, count = 8) {
-    const found = bot.findBlocks({ matching: (block) => block.name === 'chest' || block.name === 'trapped_chest' || block.name === 'barrel', maxDistance: range, count: count * 2 });
+    const found = bot.findBlocks({ matching: (block) => block.name === 'chest' || block.name === 'trapped_chest' || block.name === 'barrel' || isShulkerBox(block.name), maxDistance: range, count: count * 2 });
     const taken = new Set();
     const chests = [];
     for (const pos of found) {
@@ -3424,7 +3434,7 @@ function nearbyChests(bot, range = 32, count = 8) {
 async function openChest(bot, chest) {
     const blocker = chestBlocker(bot, chest);
     if (blocker) {
-        log(bot, `The chest at ${chest.position} cannot be opened: the ${blocker.name} on top of it keeps it shut.`);
+        log(bot, `The ${isShulkerBox(chest.name) ? chest.name : 'chest'} at ${chest.position} cannot be opened: the ${blocker.name} ${isShulkerBox(chest.name) ? 'in front of its lid' : 'on top of it'} keeps it shut.`);
         return null;
     }
     await goToPosition(bot, chest.position.x, chest.position.y, chest.position.z, 2);
@@ -3597,11 +3607,12 @@ export async function viewChest(bot, chest_block=null) {
     const chestContainer = await openChest(bot, chest);
     if (!chestContainer) return false;
     let items = chestContainer.containerItems();
+    const what = isShulkerBox(chest.name) ? `The ${chest.name}` : 'The chest';
     if (items.length === 0) {
-        log(bot, `The chest is empty.`);
+        log(bot, `${what} is empty.`);
     }
     else {
-        log(bot, `The chest contains:`);
+        log(bot, `${what} contains:`);
         for (let item of items) {
             log(bot, `${item.count} ${item.name}`);
         }

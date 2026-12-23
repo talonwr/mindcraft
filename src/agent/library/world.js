@@ -348,6 +348,27 @@ export function getVillagerProfession(entity) {
 }
 
 
+export function getItemContents(bot, item) {
+    /**
+     * What an item holding other items (an unplaced shulker box, a bundle) has inside, read from its components.
+     * @returns {object|null} item names to counts, or null when the item holds nothing or is no container.
+     **/
+    const comp = item?.componentMap?.get('container') ?? item?.componentMap?.get('bundle_contents');
+    if (!comp) return null;
+    const data = comp.data;
+    const slots = Array.isArray(data) ? data : (data?.contents ?? data?.items ?? []);
+    const counts = {};
+    for (const s of slots) {
+        const n = s?.itemCount ?? s?.count ?? 0;
+        const id = s?.itemId ?? s?.id;
+        if (!n || id == null) continue;
+        const name = typeof id === 'string' ? id.replace('minecraft:', '') : bot.registry.items[id]?.name;
+        if (!name) continue;
+        counts[name] = (counts[name] ?? 0) + n;
+    }
+    return Object.keys(counts).length ? counts : null;
+}
+
 export function getInventoryCounts(bot) {
     /**
      * Get an object representing the bot's inventory.

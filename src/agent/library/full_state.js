@@ -3,6 +3,7 @@ import {
     getBiomeName,
     getNearbyPlayerNames,
     getInventoryCounts,
+    getItemContents,
     getNearbyEntityTypes,
     getBlockAtPosition,
     getFirstBlockAboveHead
@@ -84,6 +85,7 @@ export function getFullState(agent) {
         },
         inventory: {
             counts: getInventoryCounts(bot),
+            containers: bot.inventory.slots.filter(s => s?.name && (s.name === 'shulker_box' || s.name.endsWith('_shulker_box'))).map(s => ({ item: s.name, slot: s.slot, contents: getItemContents(bot, s) ?? {} })),
             stacksUsed: bot.inventory.items().length,
             totalSlots: bot.inventory.slots.length,
             equipment: {

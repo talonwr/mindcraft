@@ -1,0 +1,19 @@
+diff --git a/node_modules/prismarine-item/index.js b/node_modules/prismarine-item/index.js
+index 47a27b0..44812dd 100644
+--- a/node_modules/prismarine-item/index.js
++++ b/node_modules/prismarine-item/index.js
+@@ -259,7 +259,13 @@ function loader (registryOrVersion) {
+       const useStoredEnchantments = registry.supportFeature('booksUseStoredEnchantments') && this.name === 'enchanted_book'
+ 
+       if (this.componentMap?.has('enchantments')) {
+-        return this.componentMap.get('enchantments').data
++        // 1.20.5+ components: { enchantments: [{ id, level }] }; callers (digTime, block.digTime) want [{ name, lvl }]
++        const data = this.componentMap.get('enchantments').data
++        const list = Array.isArray(data) ? data : (Array.isArray(data?.enchantments) ? data.enchantments : [])
++        return list.map((ench) => ({
++          lvl: ench.level ?? ench.lvl,
++          name: typeof ench.id === 'string' ? ench.id.replace('minecraft:', '') : (registry.enchantments?.[ench.id]?.name ?? ench.name ?? null)
++        }))
+       }
+ 
+       if (typeOfEnchantLevelValue === 'short' && enchantNbtKey === 'ench') {

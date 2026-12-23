@@ -73,6 +73,11 @@ export const queryList = [
                 if (inventory[item] && inventory[item] > 0)
                     res += `\n- ${item}: ${inventory[item]}`;
             }
+            for (const slot of bot.inventory.slots) {
+                if (!slot?.name || !(slot.name === 'shulker_box' || slot.name.endsWith('_shulker_box'))) continue;
+                const inside = world.getItemContents(bot, slot);
+                res += `\n- ${slot.name} (slot ${slot.slot}) holds: ${inside ? Object.entries(inside).map(([k, v]) => `${k}: ${v}`).join(', ') : 'nothing'}`;
+            }
             if (res === 'INVENTORY') {
                 res += ': Nothing';
             }
