@@ -100,6 +100,19 @@ export const SCENARIOS = {
         // provoked: angry at the nearest player from the start (set by the runner once RED is placed)
         mobs: (r) => ring(r, 3, 'enderman', 8, 12, { provoke: true }),
     },
+    // (Talon 2026-12-22) the archer fights again with a bow and 64 arrows in RED's kit: group archers-bow
+    skeleton_ring_bow: {
+        title: 'Skeleton ring x20, RED with a bow', timeout: 180, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
+        mobs: () => Array.from({ length: 20 }, (_, i) => ({ type: 'skeleton', at: polar(15, i * 18) })),
+    },
+    creeper_skeleton_bow: {
+        title: 'Creeper walks in, skeleton shoots from the side, RED with a bow', timeout: 90, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
+        mobs: (r) => [{ type: 'creeper', at: polar(13, 180 + (r() - 0.5) * 30) }, { type: 'skeleton', at: polar(16, 90 + (r() - 0.5) * 30) }],
+    },
+    pillagers_bow: {
+        title: 'Pillager patrol (4 pillagers, 1 vindicator), RED with a bow', timeout: 120, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
+        mobs: (r) => [...ring(r, 4, 'pillager', 13, 17), ...ring(r, 1, 'vindicator', 14, 16)],
+    },
     blazes: {
         title: 'Blazes x3', timeout: 120, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
         mobs: (r) => ring(r, 3, 'blaze', 10, 14, { dy: 3 }),

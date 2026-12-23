@@ -229,7 +229,9 @@ code is done by hand later, not by the lab. `groups.json` (locked: harness_hash 
 filters suite.json's dimensions (a dimension left out = every value); `suite.js` `groupOf(trial_id)` / `groupTrials` /
 `checkGroups` (every trial in exactly one group). Groups: melee-light-blocks 450 trials (horde5/10/20, golem_horde,
 drowned_land, endermen; gear none/wood/stone; blocks), melee-light-noblocks 450 (the same, no blocks), melee-heavy 900
-(the same enemies, iron/diamond/netherite), archers 900 (skeleton_ring, creeper_skeleton, pillagers), flyers 336 (blazes,
+(the same enemies, iron/diamond/netherite), archers 900 (skeleton_ring, creeper_skeleton, pillagers), archers-bow 900 (the same three with a bow and 64 arrows in
+RED's kit: skeleton_ring_bow, creeper_skeleton_bow, pillagers_bow; Talon 2026-12-22, harness b0f9ce95438ac985; the
+reference's fights on them were added by re-running coord.js on the reference, which skips what it has), flyers 336 (blazes,
 ghast, wither). In `loop.js` each group (`S.groups[g]`) has its own incumbent, screen (its 50 hardest trials by the
 reference spread over its enemy kinds, `spreadScreenTrials`: an even share per kind, leftover to the kinds with the
 most trials, the hardest inside each; Talon 2026-12-22), medium (`pickMedium` over the group, not in its screen, up to 300), full (its
