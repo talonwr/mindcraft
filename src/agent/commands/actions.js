@@ -152,13 +152,14 @@ export const actionsList = [
     },
     {
         name: '!goTo',
-        description: 'Go to a target, however far: a player, the nearest entity or block of a type, one entity by its id, or the block at a position. The whole way is this one action: it runs, keeps clear of enemies, and goes on by itself after a reflex takes over. It ends when it arrives or can not get there.',
+        description: 'Go to a target, however far: a player, the nearest entity or block of a type, one entity by its id, or the block at a position. The whole way is this one action: it runs, keeps clear of enemies, and goes on by itself after a reflex takes over. It ends when it arrives or can not get there. Every walk keeps to open ground over caves and tunnels where there is a way over the top. When a player is coming with you (you are showing them the way, taking them somewhere, they asked you to lead or guide them), give their name as lead.',
         params: {
             'target': DESTINATION,
             'closeness': {type: 'float', description: 'How close to get to it.', domain: [0, Infinity], optional: true, default: 3},
-            'search_range': { type: 'float', description: 'How far to look for the nearest entity or block of a type.', domain: [10, 512, '[]'], optional: true, default: 64 }
+            'search_range': { type: 'float', description: 'How far to look for the nearest entity or block of a type.', domain: [10, 512, '[]'], optional: true, default: 64 },
+            'lead': { type: 'string', description: 'The name of a player you are leading there. You walk (never run), wait whenever they fall more than 9 blocks behind or out of sight and go on when they are close again, go overland, and dig only where there is no other way (passages 2 high they can walk through). If they do not catch up in 2 minutes you stop and say so.', optional: true }
         },
-        perform: runAsJourney(async (agent, target, closeness, range) => {
+        perform: runAsJourney(async (agent, target, closeness, range, lead) => await skills.leading(agent.bot, target.player && target.player === lead ? null : lead, async () => {
             const bot = agent.bot;
             if (target.player) return await skills.goToPlayer(bot, target.player, closeness);
             if (target.block_type) return await skills.goToNearestBlock(bot, target.block_type, closeness, range);
@@ -176,7 +177,7 @@ export const actionsList = [
             const { x, y, z } = found.entity.position;
             skills.log(bot, `Going to ${found.entity.name} (entity ${found.entity.id}) at (${Math.floor(x)}, ${Math.floor(y)}, ${Math.floor(z)}).`);
             await skills.goToPosition(bot, x, y, z, closeness);
-        })
+        }))
     },
     {
         name: '!follow',

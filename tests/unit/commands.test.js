@@ -15,7 +15,7 @@ test('runs the command in a block labeled command', () => {
     const message = 'On it!\n' + block('{"name": "goTo", "params": {"target": {"block_loc": [1, 64.5, -3]}, "closeness": 2}}');
     const command = parseCommandBlock(message);
     assert.equal(command.commandName, '!goTo');
-    assert.deepEqual(command.args, [{ block_loc: [1, 64, -3] }, 2, 64]);
+    assert.deepEqual(command.args, [{ block_loc: [1, 64, -3] }, 2, 64, undefined]);
     assert.equal(message.substring(0, command.start), 'On it!\n');
     assert.equal(command.end, message.length);
 });
@@ -71,12 +71,12 @@ test('reports bad commands clearly, so the model can fix them', () => {
 test('fills in optional params with their defaults', () => {
     assert.deepEqual(buildCommand('getCraftingPlan', { item_name: 'hopper' }).args, ['hopper', 1]);
     assert.deepEqual(parseLegacyCommand('!getCraftingPlan("hopper")').args, ['hopper', 1]);
-    assert.deepEqual(buildCommand('goTo', { target: { player: 'bob' } }).args, [{ player: 'bob' }, 3, 64]);
-    assert.deepEqual(buildCommand('goTo', { target: { player: 'bob' }, closeness: 0 }).args, [{ player: 'bob' }, 0, 64]);
+    assert.deepEqual(buildCommand('goTo', { target: { player: 'bob' } }).args, [{ player: 'bob' }, 3, 64, undefined]);
+    assert.deepEqual(buildCommand('goTo', { target: { player: 'bob' }, closeness: 0 }).args, [{ player: 'bob' }, 0, 64, undefined]);
     assert.deepEqual(buildCommand('collectBlocks', { type: 'oak_log', num: null }).args, ['oak_log', 1]);
     assert.deepEqual(buildCommand('follow', { target: { player: 'bob' }, seconds: -1 }).args, [{ player: 'bob' }, -1, 4]);
     assert.deepEqual(buildCommand('follow', { target: { entity_type: 'cow' }, seconds: 30, follow_dist: 2 }).args, [{ entity_type: 'cow' }, 30, 2]);
-    assert.deepEqual(parseLegacyCommand('!goTo("oak_log")').args, [{ block_type: 'oak_log' }, 3, 64]);
+    assert.deepEqual(parseLegacyCommand('!goTo("oak_log")').args, [{ block_type: 'oak_log' }, 3, 64, undefined]);
     // a default is not shown in chat as if it had been written
     assert.equal(formatCommand(buildCommand('goTo', { target: { player: 'bob' } })), 'goTo target=bob');
     assert.match(getCommandDocs({}), /closeness: \(number, optional, default 3\)/);
@@ -122,7 +122,7 @@ test('still parses the old syntax that players type, matching arguments to param
     assert.equal(containsLegacyCommand('Hey !stop that'), '!stop');
     assert.equal(containsLegacyCommand('Nothing to do here.'), null);
     assert.deepEqual(parseLegacyCommand('!blockAt(1, 64, -3)').args, [1, 64, -3]);
-    assert.deepEqual(parseLegacyCommand('!goTo("1, 64.5, -3", 2)').args, [{ block_loc: [1, 64, -3] }, 2, 64]);
+    assert.deepEqual(parseLegacyCommand('!goTo("1, 64.5, -3", 2)').args, [{ block_loc: [1, 64, -3] }, 2, 64, undefined]);
     assert.deepEqual(parseLegacyCommand("!setMode('hunting', false)").params, { mode_name: 'hunting', on: false });
     assert.deepEqual(parseLegacyCommand('!fillBlocks("oak_stairs[facing=north]", 0, 64, 0, 4, 64, 4)').args, ['oak_stairs[facing=north]', 0, 64, 0, 4, 64, 4]);
     assert.deepEqual(parseLegacyCommand('!stats').args, []);
@@ -281,11 +281,14 @@ test('goTo, locate and lookAt take any kind of target, and the commands they rep
         assert.deepEqual(buildCommand(name, { target: { block_type: 'chest' } }).args[0], { block_type: 'chest' });
         assert.deepEqual(buildCommand(name, { target: { block_loc: [1, 64, -3] } }).args[0], { block_loc: [1, 64, -3] });
     }
-    assert.deepEqual(buildCommand('goTo', { target: { block_type: 'oak_log' }, search_range: 512 }).args, [{ block_type: 'oak_log' }, 3, 512]);
+    assert.deepEqual(buildCommand('goTo', { target: { block_type: 'oak_log' }, search_range: 512 }).args, [{ block_type: 'oak_log' }, 3, 512, undefined]);
     assert.deepEqual(buildCommand('locate', { target: { block_type: 'oak_log' } }).args, [{ block_type: 'oak_log' }, 64]);
     // what a player types: an entity type, then a block type, then a player's name
     assert.deepEqual(parseLegacyCommand('!goTo("cow")').args[0], { entity_type: 'cow' });
-    assert.deepEqual(parseLegacyCommand('!goTo("chest", 2)').args, [{ block_type: 'chest' }, 2, 64]);
+    assert.deepEqual(parseLegacyCommand('!goTo("chest", 2)').args, [{ block_type: 'chest' }, 2, 64, undefined]);
+    // (lead) a player led there, by name or by order
+    assert.deepEqual(buildCommand('goTo', { target: { block_loc: [10, 70, -5] }, lead: 'talonwr' }).args, [{ block_loc: [10, 70, -5] }, 3, 64, 'talonwr']);
+    assert.deepEqual(parseLegacyCommand('!goTo("10, 70, -5", 3, 64, "talonwr")').args, [{ block_loc: [10, 70, -5] }, 3, 64, 'talonwr']);
     assert.deepEqual(parseLegacyCommand('!goTo("sumixam0")').args[0], { player: 'sumixam0' });
     assert.deepEqual(parseLegacyCommand('!locate("player: cow")').args[0], { player: 'cow' });
     for (const gone of ['goToPlayer', 'searchForBlock', 'searchForEntity', 'lookAtPlayer', 'lookAtPosition'])
