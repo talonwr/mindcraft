@@ -113,6 +113,21 @@ export const SCENARIOS = {
         title: 'Pillager patrol (4 pillagers, 1 vindicator), RED with a bow', timeout: 120, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
         mobs: (r) => [...ring(r, 4, 'pillager', 13, 17), ...ring(r, 1, 'vindicator', 14, 16)],
     },
+    // (Talon 2026-12-22, 8:55 PM) the bow toggle on every ground fight: the melee fights again with a bow and 64 arrows
+    horde5_bow: { title: 'Zombie horde x5 (1 baby), RED with a bow', timeout: 90, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']], mobs: (r) => zombies(r, 5, 1) },
+    horde10_bow: { title: 'Zombie horde x10 (3 babies), RED with a bow', timeout: 120, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']], mobs: (r) => zombies(r, 10, 3) },
+    horde20_bow: { title: 'Zombie horde x20 (6 babies), spread 2+ blocks apart over 10-19, RED with a bow', timeout: 180, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
+        mobs: (r) => spread(r, 20, 'zombie', 10, 19, 2.2).map((m, i) => (i < 6 ? { ...m, baby: true } : m)) },
+    golem_horde_bow: {
+        title: 'Zombie horde x10 with an iron golem beside RED (never hit it), RED with a bow', timeout: 120, golem: true, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
+        mobs: (r) => zombies(r, 10, 3),
+    },
+    drowned_land_bow: { title: 'Drowned on land x6 (2 with tridents), RED with a bow', timeout: 120, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
+        mobs: (r) => [...ring(r, 4, 'drowned', 11, 17, { held: null }), ...ring(r, 2, 'drowned', 12, 16)] },
+    endermen_bow: {
+        title: 'Endermen x3 (provoked), RED with a bow', timeout: 120, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
+        mobs: (r) => ring(r, 3, 'enderman', 8, 12, { provoke: true }),
+    },
     blazes: {
         title: 'Blazes x3', timeout: 120, kit_extra: [['bow', 1, 'hotbar.1'], ['arrow', 64, 'hotbar.2']],
         mobs: (r) => ring(r, 3, 'blaze', 10, 14, { dy: 3 }),

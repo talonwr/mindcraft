@@ -6,7 +6,7 @@ parts move to a new repo, talonwr/agent-laboratory, so any process can be optimi
 ## Situation groups (Talon, 2026-12-22)
 
 The suite is split into **groups** (`groups.json`, locked): melee-light-blocks (450 trials), melee-light-noblocks (450),
-melee-heavy (900), archers (900), archers-bow (900: the archer fights with a bow and arrows in RED's kit), flyers (336); every trial in exactly one. **Each group is a completely separate
+melee-heavy (900), archers (900), archers-bow (900: the archer fights with a bow and arrows in RED's kit), melee-light-blocks-bow (450), melee-light-noblocks-bow (450), melee-heavy-bow (900) (the bow toggle on every ground fight, Talon 2026-12-22), flyers (336; always a bow), 5,736 in all; every trial in exactly one. **Each group is a completely separate
 climb**: its own best setup, screen (its 50 hardest trials, spread evenly over its enemy kinds), medium (its informative trials), full run (its trials x 3,
 mbp-boss), exam, candidates, filler search and statistics. A setup is tested and judged only on its own group. The
 machines are shared: the loop hands chunks to the groups by weighted round-robin, weighted toward the group whose best
