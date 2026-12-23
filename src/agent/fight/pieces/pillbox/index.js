@@ -21,6 +21,7 @@ const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec
 const NEIGHBOURS = [new Vec3(0, -1, 0), ...SIDES, new Vec3(0, 1, 0)];
 const BLOCK_ITEMS = /^(cobblestone|cobbled_deepslate|dirt|coarse_dirt|stone|deepslate|netherrack|andesite|diorite|granite|tuff|blackstone|end_stone|sandstone|mud_bricks|bricks|stone_bricks|[a-z_]+_planks)$/;
 const REACH = 3.0;   // eye to the target's box: what the server takes from a player without question
+const UNSEALED_MS = 3500; // open this long: give up the cell
 const QUIET_MS = 4000; // nothing hostile near for this long: the fight here is over
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -107,8 +108,9 @@ function target(bot) {
         return c.distanceTo(eye); };
     const friends = Object.values(bot.entities).filter(e => e !== bot.entity && (e.type === 'player' || e.name === 'iron_golem' || e.name === 'snow_golem'));
     const hp = (e) => e.metadata?.[9] ?? 20;
+    const sweeps = /sword/.test(bot.heldItem?.name ?? '') || !!skills.bestWeapon(bot, false)?.name.includes('sword');
     return walkersNear(bot, 6).filter(e => e.name !== 'creeper' && box(e) <= REACH && !skills.justHit(bot, e)
-        && !friends.some(f => f.position.distanceTo(e.position) < 2.5))
+        && !(sweeps && friends.some(f => f.position.distanceTo(e.position) < 2.2)))
         .sort((a, b) => (isTrident(b) - isTrident(a)) || hp(a) - hp(b) || box(a) - box(b))[0] ?? null;
 }
 
@@ -140,10 +142,15 @@ async function hold(bot, opt) {
         let steps = layout(bot, cell, walkersNear(bot, 24)) ?? [];
         let last_send = 0, last_swing = 0, quiet_since = 0, last_eat = 0;
         const began = Date.now();
+        let unsealed_since = began;
         while (!bot.interrupt_code && Date.now() - began < 175000) {
             const now = Date.now();
             if (!cellOf(bot).equals(cell)) return 'pushed out';
-            if (!sealed(bot, cell)) {
+            if (sealed(bot, cell)) unsealed_since = 0;
+            else {
+                unsealed_since ||= now;
+                // the cell will not close (a mob or the companion stands in it, the server refuses): fight as before
+                if (now - unsealed_since > UNSEALED_MS) return 'could not seal';
                 if (now - last_send > 150) {
                     steps = layout(bot, cell, walkersNear(bot, 24)) ?? steps;
                     if (!blockCount(bot)) return 'no blocks';
@@ -179,7 +186,7 @@ async function hold(bot, opt) {
     }
 }
 
-let tried_at = 0;
+let tried_at = 0, last_how = '';
 export async function plan(agent, { bot, now, goes, defends, opt }) {
     if (!opt('tactics.pillbox.on')) return null;
     if (!bot.entity?.onGround || bot.entity.isInWater || bot.entity.isInLava) return null;
@@ -188,19 +195,20 @@ export async function plan(agent, { bot, now, goes, defends, opt }) {
     const walkers = walkersNear(bot, 16);
     if (!walkers.length) return null;
     if (!inside) {
-        if (now - tried_at < 3000) return null;
+        if (now - tried_at < (last_how === 'could not seal' ? 8000 : 3000)) return null;
         if (skills.armourPoints(bot) > opt('tactics.pillbox.max_armour')) return null;
         const trident_range = opt('tactics.pillbox.trident_range');
         const trident = trident_range > 0 && walkersNear(bot, trident_range).some(isTrident);
         if (!trident && walkers.length < opt('tactics.pillbox.min_mobs')) return null;
         if (walkersNear(bot, 8).some(e => e.name === 'creeper')) return null; // a blast opens the cell
+        if (Object.values(bot.entities).some(e => e !== bot.entity && e.type === 'player' && e.position.distanceTo(bot.entity.position) < 2.5)) return null; // the companion stands where the walls go
         if (!solid(bot, cell.offset(0, -1, 0)) || !open(bot, cell) || !open(bot, cell.offset(0, 1, 0))) return null;
         const steps = layout(bot, cell, walkers);
         if (!steps || blockCount(bot) < steps.length) return null;
     }
     tried_at = now;
     return { owner: goes ? 'aggression' : 'self_defense', message: inside ? 'Holding my pillbox.' : 'Walling myself in and fighting through the wall.', run: async () => {
-        const how = await hold(bot, opt);
+        const how = last_how = await hold(bot, opt);
         console.log(`(lab) pillbox: ${how}`);
         tried_at = Date.now();
     } };
