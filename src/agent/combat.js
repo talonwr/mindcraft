@@ -80,7 +80,7 @@ export const combat = {
         // within reach in passing, and it fights only what holds it up: an enemy at it while it is not getting on.
         // Where the next steps dig or build it is not at a run, and all is as before
         const running = TRAVEL.includes(agent.actions.currentActionLabel) && (!!bot.dashing || (!bot.pathfinder.workAhead?.()
-            && (moving || now - combat.action_since < 2500))); // (dashing: skills.grabDrops, which stops and turns among them)
+            && (moving || pieces.pick('tactics.archer_rush', skills.ARCHER_RUSH_V1).walkJustBegun(bot, now, combat.action_since)))); // (dashing: skills.grabDrops, which stops and turns among them)
 
         // (from m5c) an archer need not be near or have a way to the bot to hurt it. with a bow, and nothing in
         // its face, an idle bot answers every archer that has it in sight
@@ -161,8 +161,21 @@ export const combat = {
         // bot stands is a decision, and the model's. (y2e had an idle, armed bot go to what was within 24: it left
         // a house by its open door, and dug out of a shelter, to fight what could not reach it.)
         const seek = 8;
-        const enemy = near_creeper ?? world.getNearestEntityWhere(bot, entity => mc.isHostile(entity) && !skills.aloft(bot, entity) && !skills.farCube(bot, entity) && entity.name !== 'phantom'
+        const enemy = near_creeper ?? world.getNearestEntityWhere(bot, entity => pieces.pick('tactics.neutral_restraint', skills.FOE_V1).foe(entity) && !skills.aloft(bot, entity) && !skills.farCube(bot, entity) && entity.name !== 'phantom'
             && (entity.name !== 'creeper' || entity.position.distanceTo(bot.entity.position) < 8), seek) ?? archer_vis;
+        // (lab) tactics.defend_companion v2 (fight-reflexes): a friend under attack within 16 blocks is stood up for (v1: nothing)
+        const defend = pieces.pick('tactics.defend_companion', skills.DEFEND_V1);
+        const friend = defend !== skills.DEFEND_V1 && (goes || defends) && !near_creeper && (!enemy || enemy.position.distanceTo(bot.entity.position) > 4)
+            && now - (combat.friend_at ?? 0) > 1500 ? await defend.find(agent) : null;
+        if (friend) {
+            combat.friend_at = now;
+            const p = defend.plan(agent, friend, goes ? 'aggression' : 'self_defense');
+            return { ...p, run: async () => {
+                await p.run();
+                combat.friend_at = Date.now();
+                combat.action = null; // whatever runs next is new, even the same action given again
+            } };
+        }
         if (!enemy) return null;
         await skills.shieldToOffhand(bot); // (red) the shield reflex and the creeper stand need it in the off hand
         // (from m5c) walled in, nothing reaches the bot. without a weapon, or hurt, it does not break out to fight
@@ -204,7 +217,10 @@ export const combat = {
         const exposed = travelling && bot.health < skills.RETREAT_HEALTH && skills.nowhereToHide(bot);
         const stand = exposed && slow_ahead && !outmatched;
         if (stand) combat.cornered_until = Math.max(combat.cornered_until, now + 10000);
-        const go_on = travelling && !slow_ahead && (bot.health >= skills.RETREAT_HEALTH ? under_fire && (covered > 3.5 || now - combat.action_since < 2500 || unreachable_archer) // (the walk may have only just begun)
+        // (lab) tactics.archer_rush v2 (fight-reflexes): a near archer with no cover is turned on, not run from (v1: never)
+        const rush_now = pieces.pick('tactics.archer_rush', skills.ARCHER_RUSH_V1).rushNow(bot, { outmatched, archer_vis, enemy, far_shooter, path_clear, moving });
+        if (rush_now && bot.health < skills.RETREAT_HEALTH) combat.cornered_until = Math.max(combat.cornered_until, now + 8000);
+        const go_on = !rush_now && travelling && !slow_ahead && (bot.health >= skills.RETREAT_HEALTH ? under_fire && (covered > 3.5 || now - combat.action_since < 2500 || unreachable_archer) // (the walk may have only just begun)
             : exposed);
         // (run) at a run the bot is getting away already, and forward: it turns back only when nearly dead
         const retreat = flees && clear && (outmatched || (unreachable_archer && !go_on && !running) || (bot.health < (running ? FIGHT.reflexes.retreat_health_running : skills.RETREAT_HEALTH) && now > combat.cornered_until && !go_on));
@@ -216,7 +232,7 @@ export const combat = {
         const creeper = !running && !!near_creeper && (has_shield || bot.entity.position.distanceTo(near_creeper.position) < 5 || (near_creeper.metadata?.[16] ?? -1) > 0);
         // a bot that is busy and getting somewhere keeps going for walkers, hitting in passing;
         // but under active arrow fire or near a creeper it responds immediately before dropping to critical health
-        if (!creeper && (!under_fire || go_on || running) && !retreat && !stand && !agent.isIdle() && (go_on || running || moving || !hurt || now - combat.action_since < 2000)) {
+        if (!creeper && (!under_fire || go_on || pieces.pick('tactics.archer_rush', skills.ARCHER_RUSH_V1).runsOn(running, rush_now)) && !retreat && !stand && !agent.isIdle() && (go_on || running || moving || !hurt || now - combat.action_since < 2000)) {
             if (enemy.name !== 'creeper' && now - combat.strike_at >= 600 && bot.entity.position.distanceTo(enemy.position) < 3.2) {
                 combat.strike_at = now;
                 await strike(bot, enemy);
@@ -254,6 +270,7 @@ export const combat = {
         if (clear || creeper) {
             const cornered = Date.now() <= combat.cornered_until;
             return { owner: 'aggression', message: `Fighting ${enemy.name}!`, run: async () => {
+                const W = pieces.pick('tactics.best_weapon', skills.WEAPON_V1); if (W !== skills.WEAPON_V1) await W.enter(agent.bot, enemy); // (lab) best_weapon v2: the best weapon for it on entry
                 // (y2e) as far as the one there is a way to, and no further: the next is looked at when this is done
                 await skills.defendSelf(agent.bot, Math.max(8, Math.min(seek, Math.ceil(bot.entity.position.distanceTo(enemy.position)) + 1)), cornered ? 0 : skills.RETREAT_HEALTH);
                 combat.action = null; // whatever runs next is new, even the same action given again
@@ -280,9 +297,12 @@ export const TRAVEL = ['action:goTo', 'action:moveAway', 'action:goToSurface'];
  * (red) Whoever watches sees it face the mob for the swing, and the model reads of the hit in its behaviors log.
  */
 async function strike(bot, entity) {
+    if (!pieces.pick('tactics.neutral_restraint', skills.FOE_V1).strikeOk(entity)) return; // (lab) neutral_restraint v2: never a calm neutral mob
     try {
         // the hand is left alone while the pathfinder digs or builds with it
-        if (!bot.targetDigBlock && !bot.pathfinder.isBuilding()) {
+        const W = pieces.pick('tactics.best_weapon', skills.WEAPON_V1);
+        if (W !== skills.WEAPON_V1) await W.strikeEquip(bot, entity); // (lab) best_weapon v2: the best weapon for this mob (fight-reflexes/weapons.js)
+        else if (!bot.targetDigBlock && !bot.pathfinder.isBuilding()) {
             const items = bot.inventory.items();
             const weapon = skills.bestWeapon(bot, false);
             if (weapon && bot.heldItem?.type !== weapon.type) await bot.equip(weapon, 'hand');

@@ -71,16 +71,22 @@ function weaponWorth(item) {
 
 /** The best thing in the inventory to hit with: a sword or an axe if there is one (tools is false), or else a pickaxe or shovel. */
 export function bestWeapon(bot, tools = true) {
+    const W = pieces.pick('tactics.best_weapon', WEAPON_V1); if (W !== WEAPON_V1) return W.bestWeapon(bot, tools); // (lab) best_weapon v2: the piece's (fight-reflexes/weapons.js)
     const best = (kinds) => bot.inventory.items().filter(item => kinds.includes(item.name.split('_').pop()) && weaponWorth(item) > 0)
         .sort((a, b) => weaponWorth(b) - weaponWorth(a))[0];
     return best(['sword', 'axe']) ?? (tools ? best(['pickaxe', 'shovel']) : undefined) ?? null;
 }
 
 async function equipHighestAttack(bot) {
+    const W = pieces.pick('tactics.best_weapon', WEAPON_V1); if (W !== WEAPON_V1) return W.equipHighestAttack(bot); // (lab) best_weapon v2: the piece's (fight-reflexes/weapons.js)
     const weapon = bestWeapon(bot);
     if (weapon && bot.heldItem !== weapon)
         await bot.equip(weapon, 'hand');
 }
+
+// (lab) tactics.best_weapon (fight-reflexes, Designer 2026-12-23): "v1" is the code here. With "v2" bestWeapon, equipHighestAttack,
+// hasMeleeWeapon and weaponInHand hand over to the piece's at their first line, and meleeFight's swings and chase pick from it
+export const WEAPON_V1 = { weaponInHand: (bot) => weaponInHand(bot), chaseMovements: (bot) => new pf.Movements(bot) };
 
 // ---- windows: chests, furnaces, crafting tables (y1d) ----
 
@@ -588,6 +594,7 @@ function hasBow(bot) {
 }
 
 export function hasMeleeWeapon(bot) {
+    const W = pieces.pick('tactics.best_weapon', WEAPON_V1); if (W !== WEAPON_V1) return W.hasMeleeWeapon(bot); // (lab) best_weapon v2: the piece's (fight-reflexes/weapons.js)
     return bot.inventory.items().some(i => i.name.includes('sword') || (i.name.includes('axe') && !i.name.includes('pickaxe')));
 }
 
@@ -868,7 +875,7 @@ export function walkerArrives(bot) {
     const armed = hasMeleeWeapon(bot);
     for (const e of Object.values(bot.entities)) {
         if (e === bot.entity || e.position.distanceTo(me) > 16 || !mc.isHostile(e) || FLYERS.includes(e.name) || ARCHERS.includes(e.name) || !entityAlive(bot, e)) continue;
-        if (RANGED_MOBS.includes(e.name)) { if (armed && e.position.distanceTo(me) < 11 && Math.abs(e.position.y - me.y) < 3) return true; }
+        if (pieces.pick('tactics.drowned_trident', RANGED_V1)(e)) { if (armed && e.position.distanceTo(me) < 11 && Math.abs(e.position.y - me.y) < 3) return true; }
         else if (arrivesSoon(bot, e)) return true;
     }
     return false;
@@ -881,7 +888,7 @@ export function walkersToShoot(bot) {
     return Object.values(bot.entities)
         .filter(e => e !== bot.entity && mc.isHostile(e) && !FLYERS.includes(e.name) && !ARCHERS.includes(e.name) && e.name !== 'enderman' && !farCube(bot, e) && entityAlive(bot, e)
             && e.position.distanceTo(me) <= SHOOT_WALKERS_TO && e.position.distanceTo(me) >= SHOOT_WALKERS_FROM && Math.abs(e.position.y - me.y) < 8
-            && (RANGED_MOBS.includes(e.name) ? e.position.distanceTo(me) >= 11 || !hasMeleeWeapon(bot) : !arrivesSoon(bot, e))
+            && (pieces.pick('tactics.drowned_trident', RANGED_V1)(e) ? e.position.distanceTo(me) >= 11 || !hasMeleeWeapon(bot) : !arrivesSoon(bot, e))
             && clearShot(bot, aimPoint(e), true) && !!bowAim(bot, aimPoint(e)))
         .sort((a, b) => rank(a) - rank(b));
 }
@@ -1243,6 +1250,13 @@ async function duelRounds(bot, wanted = null, stay = false) {
 // ---- melee fighting --------------------------------------------------------------------------------------------
 
 const RANGED_MOBS = ['skeleton', 'stray', 'bogged', 'pillager', 'blaze', 'ghast', 'witch', 'drowned'];
+// (lab) fight-reflexes (Designer, 2026-12-23): today's code behind the version switches ported from the live RED's
+// reflexes of 2026-12-22 (src/agent/fight/pieces/fight-reflexes/). Each tactics.<x>.version "v1" picks these, "v2" the piece's
+export const RANGED_V1 = (e) => RANGED_MOBS.includes(e.name); // tactics.drowned_trident: every drowned is a shooter
+export const FOE_V1 = { foe: (e) => mc.isHostile(e), told: (e, ms) => mc.noteAggro(e, ms), strikeOk: () => true }; // tactics.neutral_restraint: whatever isHostile
+export const ARCHER_RUSH_V1 = { walkJustBegun: (bot, now, since) => now - since < 2500, rushNow: () => false, runsOn: (running) => running }; // tactics.archer_rush (combat.js)
+export const DEFEND_V1 = {}; // tactics.defend_companion (combat.js): nothing, the bot fights only what is after itself
+export const PIECE_INTERNALS = { meleeFight: (...args) => meleeFight(...args) }; // the piece's defendPlayer fights with it
 const RUSH_FROM = FIGHT.reflexes.rush_archer_from;           // an archer is rushed under direct control from this far, with no shield
 const RUSH_WEAVE_OUTSIDE = 5;   // further than this from it, the rush slants to one side and the other
 const RUSH_WEAVE_MS = 900;
@@ -1365,7 +1379,7 @@ export function archerInSight(bot, range = 16, except = null) {
     const me = bot.entity.position;
     let best = null, best_dist = range;
     for (const e of Object.values(bot.entities)) {
-        if (e === except || !RANGED_MOBS.includes(e.name) || !mc.isHostile(e) || aloft(bot, e)) continue; // (y1a) not a ghast in the air
+        if (e === except || !pieces.pick('tactics.drowned_trident', RANGED_V1)(e) || !mc.isHostile(e) || aloft(bot, e)) continue; // (y1a) not a ghast in the air
         const d = e.position.distanceTo(me);
         if (d >= best_dist || !archerSees(bot, e, me)) continue;
         best = e; best_dist = d;
@@ -1382,7 +1396,7 @@ export function nowhereToHide(bot, radius = 8) {
     const now = Date.now();
     if (bot._no_cover && now - bot._no_cover.at < 1000) return bot._no_cover.value;
     const me = bot.entity.position;
-    const shooters = Object.values(bot.entities).filter(e => RANGED_MOBS.includes(e.name) && e.isValid !== false && mc.isHostile(e) && e.position.distanceTo(me) < 40);
+    const shooters = Object.values(bot.entities).filter(e => pieces.pick('tactics.drowned_trident', RANGED_V1)(e) && e.isValid !== false && mc.isHostile(e) && e.position.distanceTo(me) < 40);
     let value = shooters.some(e => archerSees(bot, e, me));
     if (value) {
         const feet = me.floored();
@@ -1409,7 +1423,7 @@ export function outmatched(bot, enemy) {
     if (enemy.name === 'creeper') return !shieldInOffhand(bot);
     if (hasBow(bot)) return false;
     // and whatever else is fought with fists in an archer's sight is fought under its arrows
-    return RANGED_MOBS.includes(enemy.name) || !!archerInSight(bot, 16);
+    return pieces.pick('tactics.drowned_trident', RANGED_V1)(enemy) || !!archerInSight(bot, 16);
 }
 
 // ---- too many to fight on the ground: up a pillar, and fight from the top ----
@@ -1513,7 +1527,7 @@ export async function towerFight(bot) {
         } else quiet_since = 0;
         const eye = bot.entity.position.offset(0, 1.62, 0);
         const reach = (e) => e.position.offset(0, e.height ?? 1.8, 0).distanceTo(eye);
-        const in_reach = near.filter(e => reach(e) <= 3.8);
+        const in_reach = near.filter(e => reach(e) <= 3.8 && pieces.pick('tactics.neutral_restraint', FOE_V1).strikeOk(e));
         // with bare fists the scored choice always: a fist recovers in 270 ms, inside a mob's 500 ms of invulnerability,
         // and blows spread round the crowd killed none (horde10, no gear, 60 s: 0 kills of 10 with 85 damage dealt,
         // 6-7 kills with 160 dealt scored). (r2) otherwise the most hurt in reach first: blows spread round the crowd
@@ -1601,6 +1615,7 @@ function nextArrow(bot, range = 16) {
 
 /** (from m5c) The pathfinder leaves the block it built with in the hand, and a swing with a block is a swing with a fist. */
 async function weaponInHand(bot) {
+    const W = pieces.pick('tactics.best_weapon', WEAPON_V1); if (W !== WEAPON_V1) return W.weaponInHand(bot); // (lab) best_weapon v2: the piece's (fight-reflexes/weapons.js)
     const held = bot.heldItem?.name ?? '';
     if (/sword|_axe/.test(held) || !hasMeleeWeapon(bot) || bot.targetDigBlock || bot.pathfinder.isBuilding()) return;
     try { await equipHighestAttack(bot); } catch (err) {/* the hand is busy: next swing */}
@@ -1717,7 +1732,7 @@ async function meleeFight(bot, pick, retreat_health = 0) {
             const me = bot.entity.position;
             const dist = Math.hypot(target.position.x - me.x, target.position.z - me.z);
             const dy = target.position.y - me.y;
-            const ranged = RANGED_MOBS.includes(target.name);
+            const ranged = pieces.pick('tactics.drowned_trident', RANGED_V1)(target);
             // (y1b) an animal that never hits back: no spacing to hold, nothing to back off from
             const harmless = mc.isHarmless(target);
             const now = Date.now();
@@ -1781,7 +1796,7 @@ async function meleeFight(bot, pick, retreat_health = 0) {
                     bot.setControlState('back', back); bot.setControlState('right', right); bot.setControlState('left', left);
                     // nowhere to go: the only thing left is to kill it before it goes off
                     if (dist <= 3.1 && now - last_swing >= swingCooldown(bot) && (!lit || (!back && !right && !left))) {
-                        await weaponInHand(bot);
+                        await pieces.pick('tactics.best_weapon', WEAPON_V1).weaponInHand(bot, target);
                         bot.attack(target); noteSwing(bot, target);
                         last_swing = bot._last_swing = Date.now();
                     }
@@ -1828,7 +1843,7 @@ async function meleeFight(bot, pick, retreat_health = 0) {
                 // few ticks the two fell out of step, at under a block a second
                 if (following !== target) {
                     release();
-                    bot.pathfinder.setMovements(new pf.Movements(bot));
+                    bot.pathfinder.setMovements(pieces.pick('tactics.best_weapon', WEAPON_V1).chaseMovements(bot));
                     bot.pathfinder.setGoal(new pf.goals.GoalFollow(target, 2), true);
                     following = target;
                 }
@@ -1845,7 +1860,7 @@ async function meleeFight(bot, pick, retreat_health = 0) {
                 const falling = !ground && bot.entity.velocity.y < -0.08;
                 const rising = now - jump_at < 550 && !falling && dist > 2.2; // the fall is waited for, but not with the enemy in the bot's face
                 if (dist <= 3.2 && Math.abs(dy) <= 2.5 && since >= cooldown && (falling || !rising) && !(targetPicker(bot) === 'score' && justHit(bot, target))) {
-                    await weaponInHand(bot);
+                    await pieces.pick('tactics.best_weapon', WEAPON_V1).weaponInHand(bot, target);
                     await bot.lookAt(target.position.offset(0, (target.height ?? 1.8) * 0.8, 0), true);
                     if (process.env.CRIT_DEBUG) console.log(`[crit] follow hit ${target.name} d${dist.toFixed(1)} ground ${ground} vy ${bot.entity.velocity.y.toFixed(2)} jump_ago ${now - jump_at} since ${since} can ${can_crit} sprint ${bot.getControlState('sprint')}`);
                     bot.attack(target); noteSwing(bot, target);
@@ -1938,7 +1953,7 @@ async function meleeFight(bot, pick, retreat_health = 0) {
                 const falling = !ground && bot.entity.velocity.y < -0.08;
                 const rising = now - jump_at < 550 && !falling && dist > 2.2; // a jump is on and its fall still to come (not waited for with the enemy in the bot's face)
                 if (dist <= 3.1 && since >= cooldown && (falling || !rising) && !(targetPicker(bot) === 'score' && justHit(bot, target))) {
-                    await weaponInHand(bot);
+                    await pieces.pick('tactics.best_weapon', WEAPON_V1).weaponInHand(bot, target);
                     if (falling) bot.setControlState('sprint', false);
                     if (process.env.CRIT_DEBUG) console.log(`[crit] hit ${target.name} d${dist.toFixed(1)} ground ${ground} vy ${bot.entity.velocity.y.toFixed(2)} jump_ago ${now - jump_at} since ${since} can ${can_crit} room ${roomToJump(bot)} water ${bot.entity.isInWater}`);
                     bot.attack(target); noteSwing(bot, target);
@@ -2030,7 +2045,7 @@ export async function attackNearest(bot, mobType, kill=true, entity=null) {
     const mob = entity ?? world.getNearbyEntities(bot, hasBow(bot) ? 48 : 40).find(entity => entity.name === mobType && !mc.isBabyPiglin(entity));
     if (mob) {
         // a neutral mob that is attacked on purpose is an enemy from here on, so the fight is seen through
-        mc.noteAggro(mob, 60000);
+        pieces.pick('tactics.neutral_restraint', FOE_V1).told(mob, 60000);
         return await attackEntity(bot, mob, kill);
     }
     log(bot, 'Could not find any '+mobType+' to attack.');
@@ -2085,7 +2100,7 @@ export async function attackEntity(bot, entity, kill=true) {
                 await equipHighestAttack(bot);
                 const level = (e) => Math.abs(e.position.y - bot.entity.position.y) < 3;
                 const local = () => world.getNearestEntityWhere(bot, e => e.name === 'creeper' && level(e), 6)
-                    ?? world.getNearestEntityWhere(bot, e => mc.isHostile(e) && !ARCHERS.includes(e.name) && level(e), 7);
+                    ?? world.getNearestEntityWhere(bot, e => pieces.pick('tactics.neutral_restraint', FOE_V1).foe(e) && !ARCHERS.includes(e.name) && level(e), 7);
                 const start = Date.now();
                 let fought = false, last_meal = 0;
                 while (!bot.interrupt_code && entityAlive(bot, entity) && Date.now() - start < 12000) {
@@ -2161,12 +2176,12 @@ export async function attackEntity(bot, entity, kill=true) {
         const pick = () => {
             const creeper = world.getNearestEntityWhere(bot, e => e.name === 'creeper' && Math.abs(e.position.y - bot.entity.position.y) < 3, 6);
             if (creeper) return creeper;
-            const near = world.getNearestEntityWhere(bot, e => mc.isHostile(e) && Math.abs(e.position.y - bot.entity.position.y) < 2.5, 4.5);
+            const near = world.getNearestEntityWhere(bot, e => pieces.pick('tactics.neutral_restraint', FOE_V1).foe(e) && Math.abs(e.position.y - bot.entity.position.y) < 2.5, 4.5);
             if (near) return near;
             const archer = archersInSight(bot, 10).find(e => Math.abs(e.position.y - bot.entity.position.y) < 3);
             if (archer) return archer;
             // of several archers the nearer is fought first: running past one to reach another is two lines of fire
-            if (entityAlive(bot, entity) && RANGED_MOBS.includes(entity.name)) {
+            if (entityAlive(bot, entity) && pieces.pick('tactics.drowned_trident', RANGED_V1)(entity)) {
                 const nearer = archerInSight(bot, bot.entity.position.distanceTo(entity.position) - 3, entity);
                 if (nearer) return nearer;
             }
@@ -2230,12 +2245,12 @@ export async function defendSelf(bot, range=9, retreat_health=0) {
     const level = (e) => Math.abs(e.position.y - bot.entity.position.y) < 2.5;
     const pickEnemy = () => world.getNearestEntityWhere(bot, e => e.name === 'creeper' && Math.abs(e.position.y - bot.entity.position.y) < 3, 6)
         // (arena) the scoring picker in place of "heavy hitter, then nearest" (see targetScore); fists too
-        ?? (targetPicker(bot) === 'score' ? scoredTarget(bot, entity => mc.isHostile(entity) && !aloft(bot, entity) && !farCube(bot, entity) && !RANGED_MOBS.includes(entity.name)
+        ?? (targetPicker(bot) === 'score' ? scoredTarget(bot, entity => pieces.pick('tactics.neutral_restraint', FOE_V1).foe(entity) && !aloft(bot, entity) && !farCube(bot, entity) && !pieces.pick('tactics.drowned_trident', RANGED_V1)(entity)
             && entity.name !== 'creeper' && level(entity), 6.5) : null)
-        ?? world.getNearestEntityWhere(bot, entity => hasMeleeWeapon(bot) && (WALKERS[entity.name] ?? 0) >= 2 && mc.isHostile(entity) && level(entity)
+        ?? world.getNearestEntityWhere(bot, entity => hasMeleeWeapon(bot) && (WALKERS[entity.name] ?? 0) >= 2 && pieces.pick('tactics.neutral_restraint', FOE_V1).foe(entity) && level(entity)
             && (entity.position.distanceTo(bot.entity.position) < 6.5 || arrivesSoon(bot, entity)), 14)
-        ?? world.getNearestEntityWhere(bot, entity => hasMeleeWeapon(bot) && mc.isHostile(entity) && !aloft(bot, entity) && !farCube(bot, entity) && !RANGED_MOBS.includes(entity.name) && level(entity), 5.5)
-        ?? world.getNearestEntityWhere(bot, entity => mc.isHostile(entity) && !aloft(bot, entity) && !farCube(bot, entity) && (entity.name !== 'creeper' || entity.position.distanceTo(bot.entity.position) < 9), range) // (y1a) (y2e) a creeper is not walked up to
+        ?? world.getNearestEntityWhere(bot, entity => hasMeleeWeapon(bot) && pieces.pick('tactics.neutral_restraint', FOE_V1).foe(entity) && !aloft(bot, entity) && !farCube(bot, entity) && !pieces.pick('tactics.drowned_trident', RANGED_V1)(entity) && level(entity), 5.5)
+        ?? world.getNearestEntityWhere(bot, entity => pieces.pick('tactics.neutral_restraint', FOE_V1).foe(entity) && !aloft(bot, entity) && !farCube(bot, entity) && (entity.name !== 'creeper' || entity.position.distanceTo(bot.entity.position) < 9), range) // (y1a) (y2e) a creeper is not walked up to
         ?? archerInSight(bot, Math.max(range, 16));
     const meleePick = () => {
         const e = pickEnemy();
@@ -2281,7 +2296,7 @@ export async function defendSelf(bot, range=9, retreat_health=0) {
             return false;
         }
         // with a bow and no melee weapon, shoot non-archer ranged mobs too rather than charging in with a pickaxe
-        if (!hasMeleeWeapon(bot) && hasBow(bot) && RANGED_MOBS.includes(enemy.name) && clearShot(bot, aimPoint(enemy))) {
+        if (!hasMeleeWeapon(bot) && hasBow(bot) && pieces.pick('tactics.drowned_trident', RANGED_V1)(enemy) && clearShot(bot, aimPoint(enemy))) {
             attacked = true;
             const res = await shootUntilDead(bot, enemy, 0, false);
             if (res === 'interrupted' || bot.interrupt_code) return false;
@@ -2999,7 +3014,7 @@ export async function grabDrops(bot, center, radius = 7, seconds = 20) {
                 bot.pathfinder.setGoal(new pf.goals.GoalFollow(target, 0), true);
                 by_path = true;
             }
-            const close = world.getNearestEntityWhere(bot, e => mc.isHostile(e) && e.name !== 'creeper', 3.2);
+            const close = world.getNearestEntityWhere(bot, e => pieces.pick('tactics.neutral_restraint', FOE_V1).foe(e) && e.name !== 'creeper', 3.2);
             if (close && now - last_strike > 600) { last_strike = now; try { bot.attack(close); } catch (err) {/* gone */} }
             await new Promise(resolve => setTimeout(resolve, 50));
         }
@@ -4371,7 +4386,7 @@ async function swimAshore(bot, hostiles, max_seconds = 8) {
             bot.setControlState('forward', true);
             bot.setControlState('sprint', true);
             bot.setControlState('jump', true);
-            const close = world.getNearestEntityWhere(bot, e => mc.isHostile(e) && e.name !== 'creeper', 3.2);
+            const close = world.getNearestEntityWhere(bot, e => pieces.pick('tactics.neutral_restraint', FOE_V1).foe(e) && e.name !== 'creeper', 3.2);
             if (close && now - last_strike > 600) { last_strike = now; try { bot.attack(close); } catch (err) {/* gone */} }
             await new Promise(resolve => setTimeout(resolve, 100));
         }
@@ -5866,7 +5881,7 @@ function shelterPlan(bot, cell, hostiles) {
         for (const e of hostiles) {
             const d = e.position.minus(bot.entity.position);
             const len = Math.hypot(d.x, d.z) || 1;
-            const weight = (RANGED_MOBS.includes(e.name) ? 3 : 1) / Math.max(2, len);
+            const weight = (pieces.pick('tactics.drowned_trident', RANGED_V1)(e) ? 3 : 1) / Math.max(2, len);
             worst = Math.max(worst, (d.x * side.x + d.z * side.z) / len * weight);
         }
         return worst;
@@ -5981,7 +5996,7 @@ export async function digIn(bot) {
             const item = shelterItems(bot)[0];
             if (!item) return false;
             // whatever stands where the block goes is knocked out of the way first
-            const near = world.getNearestEntityWhere(bot, e => mc.isHostile(e) && e.name !== 'creeper', 3);
+            const near = world.getNearestEntityWhere(bot, e => pieces.pick('tactics.neutral_restraint', FOE_V1).foe(e) && e.name !== 'creeper', 3);
             if (near && pass > 0) { try { bot.attack(near); } catch (err) {/* gone */} await sleep(150); }
             // (y2a) with a mob standing in the cell the server refuses the block, and the placement waits five seconds
             // for it: a bot in its pit was hit all that time by the zombie it was waiting on. Hit it out, come back later
@@ -6095,7 +6110,7 @@ async function doorFight(bot) {
                 const arrow = shieldInOffhand(bot) ? nextArrow(bot) : null;
                 const creeper_vis = creeper_any && clearShot(bot, aimPoint(creeper_any));
                 const creeper_lit = creeper_any && (creeper_any.metadata?.[16] ?? -1) > 0;
-                const target = close.find(e => Math.hypot(e.position.x - me.x, e.position.z - me.z) <= 3.3 && Math.abs(e.position.y - me.y) < 2 && clearShot(bot, aimPoint(e)));
+                const target = close.find(e => pieces.pick('tactics.neutral_restraint', FOE_V1).strikeOk(e) && Math.hypot(e.position.x - me.x, e.position.z - me.z) <= 3.3 && Math.abs(e.position.y - me.y) < 2 && clearShot(bot, aimPoint(e)));
                 if (target || creeper_vis) in_line = now;
                 if (creeper_lit) {
                     // shut the window immediately to break line of sight and defuse the creeper before it destroys the shelter
@@ -6197,9 +6212,9 @@ function fleeScore(bot, spot, hostiles) {
     const steps = Math.max(1, Math.ceil(travel / 2));
     for (const e of hostiles) {
         // an archer hits from far off, so it counts as nearer than it is,
-        const reach = RANGED_MOBS.includes(e.name) || e.name === 'creeper' ? 0.6 : 1; // and a creeper's blast reaches further than a fist
+        const reach = pieces.pick('tactics.drowned_trident', RANGED_V1)(e) || e.name === 'creeper' ? 0.6 : 1; // and a creeper's blast reaches further than a fist
         // but an archer with no line to the spot can do nothing to whoever stands there, even behind a nearby wall
-        const hidden = RANGED_MOBS.includes(e.name) && e.position.distanceTo(spot) > 1.8 && !archerSees(bot, e, spot);
+        const hidden = pieces.pick('tactics.drowned_trident', RANGED_V1)(e) && e.position.distanceTo(spot) > 1.8 && !archerSees(bot, e, spot);
         at_spot = Math.min(at_spot, hidden ? Math.max(e.position.distanceTo(spot), 12) : e.position.distanceTo(spot) * reach);
         for (let i = 1; i <= steps; i++) {
             const p = me.plus(spot.minus(me).scaled(i / steps));
@@ -6221,7 +6236,7 @@ function fleeSpot(bot, hostiles, keep, avoid) {
     const me = bot.entity.position;
     let best = null, best_score = fleeScore(bot, me, hostiles) + 1.5;
     if (!safeToStand(bot, me.offset(0, 0.01, 0))) best_score = -Infinity; // in lava, fire or water: anywhere else
-    const has_archer = hostiles.some(e => RANGED_MOBS.includes(e.name));
+    const has_archer = hostiles.some(e => pieces.pick('tactics.drowned_trident', RANGED_V1)(e));
     const radii = has_archer ? [3, 5, 9, 14] : [5, 9, 14];
     for (let a = 0; a < 16; a++) {
         const angle = a * Math.PI / 8;
@@ -6254,8 +6269,8 @@ function shouldDigIn(bot, hostiles) {
     if (!has_blocks && !can_bunker) return false;
     if (shieldInOffhand(bot) && bot.health > 10) return false;
     const me = bot.entity.position;
-    if (hostiles.some(e => !RANGED_MOBS.includes(e.name) && e.position.distanceTo(me) < (e.name === 'creeper' ? 12 : 9))) return false;
-    const archers = hostiles.filter(e => RANGED_MOBS.includes(e.name) && e.position.distanceTo(me) < 24);
+    if (hostiles.some(e => !pieces.pick('tactics.drowned_trident', RANGED_V1)(e) && e.position.distanceTo(me) < (e.name === 'creeper' ? 12 : 9))) return false;
+    const archers = hostiles.filter(e => pieces.pick('tactics.drowned_trident', RANGED_V1)(e) && e.position.distanceTo(me) < 24);
     const seen = archers.some(e => archerSees(bot, e, me));
     // at critical HP under open arrow fire, only dig in if we can put up walls immediately without digging a pit first
     if (bot.health <= 6 && seen && !can_bunker && shelterItems(bot).reduce((sum, i) => sum + i.count, 0) < 9) return false;
@@ -6401,7 +6416,7 @@ export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
                 continue;
             }
             // one that has caught up is hit, which knocks it back, without stopping (never hit a creeper in passing)
-            if (nearest < 3.2 && enemy.name !== 'creeper' && now - last_strike > 600) {
+            if (nearest < 3.2 && enemy.name !== 'creeper' && pieces.pick('tactics.neutral_restraint', FOE_V1).strikeOk(enemy) && now - last_strike > 600) {
                 last_strike = now;
                 try { bot.attack(enemy); } catch (err) {/* gone */}
             }
@@ -6435,8 +6450,8 @@ export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
                     // an archer that has no line to the bot is no nearer than 12 for this, as in fleeScore
                     const threat = hostiles.reduce((least, e) => {
                         const d = e.position.distanceTo(me);
-                        const hidden = RANGED_MOBS.includes(e.name) && d > 1.8 && !archerSees(bot, e, me);
-                        const reach = RANGED_MOBS.includes(e.name) || e.name === 'creeper' ? 0.6 : 1;
+                        const hidden = pieces.pick('tactics.drowned_trident', RANGED_V1)(e) && d > 1.8 && !archerSees(bot, e, me);
+                        const reach = pieces.pick('tactics.drowned_trident', RANGED_V1)(e) || e.name === 'creeper' ? 0.6 : 1;
                         return Math.min(least, hidden ? Math.max(d, 12.5) : d * reach);
                     }, Infinity);
                     if (threat > 12) {
@@ -7442,7 +7457,7 @@ export function standsOpen(bot, block) {
 /** (arena) The archers that have the bot in sight within range. */
 export function archersSeeing(bot, range = 24) {
     const me = bot.entity.position;
-    return Object.values(bot.entities).filter(e => RANGED_MOBS.includes(e.name) && mc.isHostile(e) && !aloft(bot, e)
+    return Object.values(bot.entities).filter(e => pieces.pick('tactics.drowned_trident', RANGED_V1)(e) && mc.isHostile(e) && !aloft(bot, e)
         && e.position.distanceTo(me) < range && archerSees(bot, e, me));
 }
 
@@ -7505,7 +7520,7 @@ export async function shieldCorner(bot, max_ms = 120000) {
             if (bot.interrupt_code) return 'interrupted';
             const seeing = archersSeeing(bot, 32);
             if (seeing.length < 3) return 'done';
-            const near = Object.values(bot.entities).filter(e => mc.isHostile(e) && e.position.distanceTo(me()) < 3.2)
+            const near = Object.values(bot.entities).filter(e => pieces.pick('tactics.neutral_restraint', FOE_V1).foe(e) && e.position.distanceTo(me()) < 3.2)
                 .sort((a, b) => a.position.distanceTo(me()) - b.position.distanceTo(me()))[0];
             const now = Date.now();
             if (near && now - last_swing >= swingCooldown(bot)) {

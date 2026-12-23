@@ -1,0 +1,12 @@
+{
+ "piece": "fight-reflexes",
+ "by": "designer",
+ "why": "Talon (2026-12-23, via Red): the five fight reflexes added to the live RED after his deaths of 2026-12-22 (mindcraft commit 4ce1452, branch harness) go through the combat lab before they are trusted. Each is its own version switch, v1 = today's code, so they can be tried one at a time or together in any group.",
+ "options": [
+  { "path": "tactics.neutral_restraint.version", "schema": { "type": "string", "enum": ["v1", "v2"] }, "default": "v1", "description": "What RED strikes of his own accord (hits in passing, reflex fights, defendSelf/attackEntity/tower/door/shield-corner picks): v1 = anything mc.isHostile (an angry enderman too); v2 = a neutral mob (enderman, piglins, wolf...), a golem or a daylight spider only once it has hurt RED or he was told to attack it." },
+  { "path": "tactics.defend_companion.version", "schema": { "type": "string", "enum": ["v1", "v2"] }, "default": "v1", "description": "v1 = RED fights only what is after himself; v2 = a hostile mob that hurt a friend (any player when no friends are listed: the companion) in the last 6 s, or is charging within 3 blocks of one, within 16 blocks, is gone to and fought when nothing is within 4 blocks of RED." },
+  { "path": "tactics.best_weapon.version", "schema": { "type": "string", "enum": ["v1", "v2"] }, "default": "v1", "description": "v1 = any sword or axe in hand is enough, sorted by a table without copper or enchantments, inventory only; v2 = sword > axe > trident/mace/spear > tools, by material and enchantments (smite/bane vs the target), off hand and cursor seen, the best taken before every fight swing (a dig called off for it), digging dear on the fight's chase." },
+  { "path": "tactics.archer_rush.version", "schema": { "type": "string", "enum": ["v1", "v2"] }, "default": "v1", "description": "v1 = hurt with an archer in sight, RED gets away when he can; v2 = an archer within 10 blocks with a way to it, a melee weapon, 3+ health and no cover near is fought (badly hurt: cornered for 8 s, no retreat), and a walk that just began is not 'a run' while he is being hurt." },
+  { "path": "tactics.drowned_trident.version", "schema": { "type": "string", "enum": ["v1", "v2"] }, "default": "v1", "description": "RED's threat reading of a drowned: v1 = every drowned is a shooter (kept away from, an archer to rush or hide from); v2 = only one with a trident in hand, the rest are walkers like zombies. Does not change the arena's mobs." }
+ ]
+}
