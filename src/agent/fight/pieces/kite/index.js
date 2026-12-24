@@ -234,7 +234,8 @@ function stopKeys(bot) { for (const c of ['forward', 'back', 'left', 'right', 's
 /** Cancels a draw without an arrow: the server stops the use when the hotbar slot changes. */
 function cancelDraw(bot) {
     const slot = bot.quickBarSlot ?? 0;
-    try { bot.setQuickBarSlot((slot + 1) % 9); bot.setQuickBarSlot(slot); } catch (err) { /* gone */ }
+    try { bot.setQuickBarSlot((slot + 1) % 9); bot.deactivateItem(); } catch (err) { /* gone */ }
+    finally { try { bot.setQuickBarSlot(slot); } catch (err) { /* gone */ } }
 }
 
 /**
@@ -275,7 +276,7 @@ async function kite(bot, opt) {
     bot.towering = true; // (modes.js self_preservation) no "I'm dying" moveAway: the run here is the getting away
     bot.pathfinder?.setGoal?.(null);
     let draw = null; // {target, at, until}
-    let quiet_since = 0, last_swing = 0, last_pick = 0, shots = 0, hits_in_passing = 0, run_since = 0, last_dbg = 0;
+    let quiet_since = 0, last_swing = 0, last_pick = 0, shots = 0, hits_in_passing = 0, run_since = 0, last_dbg = 0, last_cancel = 0;
     const began = Date.now();
     try {
         while (!bot.interrupt_code && Date.now() - began < 175000) {
@@ -303,7 +304,7 @@ async function kite(bot, opt) {
                 const t = draw.target;
                 if (!alive(bot, t) || bot.heldItem?.name !== 'bow') { cancelDraw(bot); draw = null; await bot.waitForTicks(1); continue; }
                 // aim, leading it by how it moves while the arrow flies
-                const speed = arrowSpeed(held + 100);
+                const speed = arrowSpeed(Math.max(held + 100, draw.until)); // the arrow's speed when it is let go
                 let aim = aimAt(bot, aimPoint(t), speed);
                 if (aim) aim = aimAt(bot, aimPoint(t).plus(velocity(t, now).scaled(aim.ticks)), speed) ?? aim;
                 if (aim) await bot.look(aim.yaw, aim.pitch, true);
@@ -314,9 +315,10 @@ async function kite(bot, opt) {
                     await pick('tactics.bow_safety', BOW_V1).release(bot, t, { held });
                     shots++;
                     draw = null;
-                } else if (danger || !aim) {
+                } else if (danger || (!aim && !aimAt(bot, aimPoint(t), 3))) {
                     cancelDraw(bot);
                     draw = null;
+                    last_cancel = Date.now();
                 }
                 await bot.waitForTicks(1);
                 continue;
@@ -324,7 +326,7 @@ async function kite(bot, opt) {
 
             // a gap: draw
             const budget = Math.min(FULL_DRAW, ttc - 250);
-            if (budget >= k.min_draw && now - last_pick > 100) {
+            if (budget >= k.min_draw && now - last_pick > 100 && now - last_cancel > 300) {
                 last_pick = now;
                 const target = pickTarget(bot, threats, now);
                 if (target) {
