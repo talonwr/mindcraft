@@ -1,8 +1,8 @@
 // (lab) kite (Tactician, 2026-12-24; tests/arena/options/kite.json). Against trident drowned, or a big pack of walkers,
 // with a bow and arrows and no blocks to hide behind: RED never stands still. He runs (sprints) along the line that
-// keeps him farthest from every walker and out of the corners, dodges tridents by moving across their line, and
-// draws only in the gaps: when nothing walking reaches him before the draw is done and no trident drowned that has
-// him in sight is due to throw. In reach of a walker with no gap, he hits it in passing (knockback) and runs on.
+// keeps him farthest from every walker and out of the corners, across the line of the trident drowned, and draws
+// the bow while still walking that way (mineflayer walks at full walking speed with the bow up) whenever nothing
+// reaches him before the draw is done. In reach of a walker with no gap, he hits it in passing and runs on.
 //
 // Why it works (vanilla 1.21 rules):
 //   - a drowned throws its trident every 40 ticks (RangedAttackGoal, min = max interval 40) at the spot where the
@@ -237,14 +237,45 @@ function cancelDraw(bot) {
     try { bot.setQuickBarSlot((slot + 1) % 9); bot.setQuickBarSlot(slot); } catch (err) { /* gone */ }
 }
 
+/**
+ * Ms until the first walker can strike, with RED walking (4 blocks a second, the bow up) along the run: each walker
+ * closes at its own speed less how much of RED's walk is away from it.
+ */
+function timeToBlow(threats, me, run) {
+    const dx = run ? -Math.sin(run.yaw) : 0, dz = run ? -Math.cos(run.yaw) : 0;
+    const walk = run && run.reach >= 2.5 ? 4.0 : run ? 1.5 : 0;
+    let t = Infinity;
+    for (const e of threats) {
+        const ax = me.x - e.position.x, az = me.z - e.position.z, d = Math.hypot(ax, az) || 1;
+        const away = walk * Math.max(0, (dx * ax + dz * az) / d);
+        t = Math.min(t, Math.max(0, d - 2.2) / Math.max(0.4, speedOf(e) - away));
+    }
+    return t * 1000;
+}
+
+/** Walks (no sprint) in the run's direction whatever way RED looks: the keys relative to the look. */
+function walkRelative(bot, run) {
+    for (const c of ['forward', 'back', 'left', 'right', 'sprint', 'jump']) bot.setControlState(c, false);
+    if (!run) return;
+    const rel = Math.atan2(Math.sin(run.yaw - bot.entity.yaw), Math.cos(run.yaw - bot.entity.yaw));
+    const c = Math.cos(rel), s = Math.sin(rel);
+    if (c > 0.38) bot.setControlState('forward', true);
+    if (c < -0.38) bot.setControlState('back', true);
+    if (s > 0.38) bot.setControlState('left', true);
+    if (s < -0.38) bot.setControlState('right', true);
+}
+
+let dbg_n = 0;
+const dbg = (msg) => { if (dbg_n++ < 40) console.log(`(lab) kite: ${msg}`); };
+
 // ---- the fight ---------------------------------------------------------------------------------------------------
 async function kite(bot, opt) {
     const k = { keep: opt('tactics.kite.keep'), trident_keep: opt('tactics.kite.trident_keep'), min_draw: opt('tactics.kite.min_draw'), window: Infinity };
     bot.modes?.pause?.('unstuck');
     bot.towering = true; // (modes.js self_preservation) no "I'm dying" moveAway: the run here is the getting away
     bot.pathfinder?.setGoal?.(null);
-    let draw = null; // {target, at, until, side}
-    let quiet_since = 0, last_swing = 0, last_pick = 0, shots = 0, hits_in_passing = 0, run_since = 0;
+    let draw = null; // {target, at, until}
+    let quiet_since = 0, last_swing = 0, last_pick = 0, shots = 0, hits_in_passing = 0, run_since = 0, last_dbg = 0;
     const began = Date.now();
     try {
         while (!bot.interrupt_code && Date.now() - began < 175000) {
@@ -263,23 +294,22 @@ async function kite(bot, opt) {
             quiet_since = 0;
             const me = bot.entity.position;
             k.window = throwWindow(bot, now);
-            const ttc = Math.min(...threats.map(e => Math.max(0, flat(e.position, me) - 2.2) / speedOf(e))) * 1000; // ms to the first blow
+            const run = chooseRun(bot, threats, now, k);
+            const ttc = timeToBlow(threats, me, run); // ms to the first blow, RED walking the run meanwhile
+            if (now - last_dbg > 2500) { last_dbg = now; dbg(`t=${Math.round((now - began) / 100) / 10} ttc=${Math.round(ttc)} window=${k.window === Infinity ? 'inf' : Math.round(k.window)} near=${threats.length} run=${run ? run.reach.toFixed(1) : 'none'} hp=${Math.round(bot.health)} shots=${shots}`); }
 
             if (draw) {
                 const held = now - draw.at;
                 const t = draw.target;
-                if (!alive(bot, t) || bot.heldItem?.name !== 'bow') { cancelDraw(bot); draw = null; continue; }
+                if (!alive(bot, t) || bot.heldItem?.name !== 'bow') { cancelDraw(bot); draw = null; await bot.waitForTicks(1); continue; }
                 // aim, leading it by how it moves while the arrow flies
                 const speed = arrowSpeed(held + 100);
                 let aim = aimAt(bot, aimPoint(t), speed);
                 if (aim) aim = aimAt(bot, aimPoint(t).plus(velocity(t, now).scaled(aim.ticks)), speed) ?? aim;
                 if (aim) await bot.look(aim.yaw, aim.pitch, true);
-                // strafe across while drawing: a trident thrown now goes by
-                bot.setControlState('sprint', false); bot.setControlState('forward', false); bot.setControlState('back', false);
-                bot.setControlState('jump', false);
-                bot.setControlState(draw.side, true); bot.setControlState(draw.side === 'left' ? 'right' : 'left', false);
-                if (runLength(bot, me, ...sideVec(bot, draw.side), 1.5) < 0.7) draw.side = draw.side === 'left' ? 'right' : 'left';
-                const danger = ttc < 350 || k.window < 120;
+                // walk the run while drawing (no sprint with the bow up): away from the pack, across a throw
+                walkRelative(bot, run);
+                const danger = ttc < 250;
                 if (held >= draw.until || (danger && held >= 450)) {
                     await pick('tactics.bow_safety', BOW_V1).release(bot, t, { held });
                     shots++;
@@ -293,7 +323,7 @@ async function kite(bot, opt) {
             }
 
             // a gap: draw
-            const budget = Math.min(FULL_DRAW, k.window - 150, ttc - 300);
+            const budget = Math.min(FULL_DRAW, ttc - 250);
             if (budget >= k.min_draw && now - last_pick > 100) {
                 last_pick = now;
                 const target = pickTarget(bot, threats, now);
@@ -304,9 +334,8 @@ async function kite(bot, opt) {
                         const a = aimAt(bot, aimPoint(target), arrowSpeed(budget));
                         if (a) await bot.look(a.yaw, a.pitch, true);
                         bot.activateItem();
-                        // strafe to the side with more room
-                        const side = runLength(bot, me, ...sideVec(bot, 'left'), 4) >= runLength(bot, me, ...sideVec(bot, 'right'), 4) ? 'left' : 'right';
-                        draw = { target, at: Date.now(), until: budget, side };
+                        draw = { target, at: Date.now(), until: budget };
+                        walkRelative(bot, run);
                         await bot.waitForTicks(1);
                         continue;
                     }
@@ -323,7 +352,6 @@ async function kite(bot, opt) {
                 try { bot.attack(close); skills.noteSwing(bot, close); hits_in_passing++; } catch (err) { /* gone */ }
                 last_swing = Date.now();
             }
-            const run = chooseRun(bot, threats, now, k);
             if (!run) { stopKeys(bot); await bot.waitForTicks(1); continue; }
             if (heading === null || Math.abs(Math.atan2(Math.sin(run.yaw - heading), Math.cos(run.yaw - heading))) > 0.5) run_since = now;
             heading = run.yaw;
@@ -346,12 +374,6 @@ async function kite(bot, opt) {
         bot.modes?.unpause?.('unstuck');
         note(`${shots} arrows, ${hits_in_passing} hits in passing, ${Math.round((Date.now() - began) / 100) / 10} s`);
     }
-}
-
-/** The direction (dx, dz) of strafing left or right from where RED looks. */
-function sideVec(bot, side) {
-    const yaw = bot.entity.yaw + (side === 'left' ? Math.PI / 2 : -Math.PI / 2);
-    return [-Math.sin(yaw), -Math.cos(yaw)];
 }
 
 /** Once per bot: a trident appearing beside a drowned is its throw. */
