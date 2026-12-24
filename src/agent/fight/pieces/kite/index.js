@@ -135,7 +135,7 @@ function runLength(bot, from, dx, dz, max = 6) {
 }
 
 let heading = null; // the last chosen run direction (yaw)
-const state = { mode: 'off' }; // for the debug lines: off, run, draw, idle
+const state = { mode: 'off', turned: 0 }; // for the debug lines: off, run, draw, idle
 
 /** The best direction to run (yaw), or null when there is nowhere to go. */
 function chooseRun(bot, threats, now, k) {
@@ -172,7 +172,7 @@ function chooseRun(bot, threats, now, k) {
         }
         if (throwers.length) across /= throwers.length;
         const keep_on = heading === null ? 0 : Math.cos(yaw - heading);
-        const score = Math.min(worst, 6) * 1.0 + Math.min(reach, 6) * 0.35 + room * 0.25 + across * (imminent ? 2.0 : 0.5) + keep_on * 0.6;
+        const score = Math.min(worst, 6) * 1.0 + Math.min(reach, 6) * 0.35 + room * 0.25 + across * (imminent ? 2.0 : 0.5) + keep_on * 1.2;
         if (!best || score > best.score) best = { yaw, score, reach };
     }
     return best;
@@ -282,7 +282,7 @@ async function kite(bot, opt) {
     bot.towering = true; // (modes.js self_preservation) no "I'm dying" moveAway: the run here is the getting away
     bot.pathfinder?.setGoal?.(null);
     let draw = null; // {target, at, until}
-    let quiet_since = 0, last_swing = 0, last_pick = 0, shots = 0, hits_in_passing = 0, run_since = 0, last_dbg = 0, last_cancel = 0;
+    let quiet_since = 0, last_swing = 0, last_pick = 0, shots = 0, hits_in_passing = 0, run_since = 0, last_dbg = 0, last_cancel = 0, last_run = null, run_at = 0;
     const began = Date.now();
     try {
         while (!bot.interrupt_code && Date.now() - began < 175000) {
@@ -304,9 +304,15 @@ async function kite(bot, opt) {
             const seeing = throwersInSight(bot);
             k.seeing = seeing.length;
             k.window = throwWindow(bot, now, seeing, seeing.length > k.max_throwers);
-            const run = chooseRun(bot, threats, now, k);
+            // a new way every 300 ms at most (each turn costs speed), sooner when the way ahead closes
+            let run = last_run;
+            if (!run || now - run_at >= 300 || runLength(bot, me, -Math.sin(run.yaw), -Math.cos(run.yaw), 2) < 1.4) {
+                const nr = chooseRun(bot, threats, now, k);
+                if (nr && run && Math.abs(Math.atan2(Math.sin(nr.yaw - run.yaw), Math.cos(nr.yaw - run.yaw))) > 0.5) state.turned++;
+                run = last_run = nr; run_at = now;
+            }
             const ttc = timeToBlow(threats, me, run); // ms to the first blow, RED walking the run meanwhile
-            if (now - last_dbg > 2500) { last_dbg = now; dbg(`t=${Math.round((now - began) / 100) / 10} seeing=${k.seeing} ttc=${Math.round(ttc)} window=${k.window === Infinity ? 'inf' : Math.round(k.window)} near=${threats.length} run=${run ? run.reach.toFixed(1) : 'none'} hp=${Math.round(bot.health)} shots=${shots}`); }
+            if (!last_dbg && now - began > 5000) { last_dbg = now; dbg(`t=${Math.round((now - began) / 100) / 10} seeing=${k.seeing} ttc=${Math.round(ttc)} window=${k.window === Infinity ? 'inf' : Math.round(k.window)} near=${threats.length} run=${run ? run.reach.toFixed(1) : 'none'} hp=${Math.round(bot.health)} shots=${shots}`); }
 
             state.mode = draw ? 'draw' : 'run';
             if (draw) {
@@ -387,25 +393,23 @@ async function kite(bot, opt) {
         heading = null;
         bot.towering = false;
         bot.modes?.unpause?.('unstuck');
-        note(`${shots} arrows, ${hits_in_passing} hits in passing, ${Math.round((Date.now() - began) / 100) / 10} s`);
+        note(`${shots} arrows, ${hits_in_passing} hits in passing, ${Math.round((Date.now() - began) / 100) / 10} s, throws seen ${throws_tied} (+${throws_loose} untied)`);
     }
 }
 
 /** A trident that has just appeared near a drowned is its throw (looked for every tick: the spawn event's name is not always there yet). */
 const seen_tridents = new Set();
-let names_logged = 0;
-const named = new Set();
+let throws_tied = 0, throws_loose = 0;
 function spotThrows(bot, now) {
     for (const e of Object.values(bot.entities)) {
         if (!e?.position || seen_tridents.has(e.id)) continue;
         const name = e.name ?? e.displayName ?? '';
-        if (e.type !== 'mob' && e.type !== 'hostile' && e.type !== 'player' && !named.has(name) && names_logged++ < 8) { named.add(name); dbg(`entity kind seen: ${name} (${e.type})`); }
         if (!/trident/i.test(name)) continue;
         seen_tridents.add(e.id);
         const by = Object.values(bot.entities).filter(d => d.name === 'drowned' && d.position && d.position.offset(0, 1.5, 0).distanceTo(e.position) < 4)
             .sort((a, b) => a.position.distanceTo(e.position) - b.position.distanceTo(e.position))[0];
         if (by) thrown.set(by.id, now);
-        dbg(`trident ${by ? `from drowned at ${by.position.distanceTo(bot.entity.position).toFixed(1)}` : `at ${e.position.distanceTo(bot.entity.position).toFixed(1)}, nobody beside it`} state=${state.mode}`);
+        if (by) throws_tied++; else throws_loose++;
     }
 }
 
@@ -414,9 +418,7 @@ export function install(bot, { opt }) {
     if (!opt('tactics.kite.on')) return;
     bot.on('entityHurt', (e) => {
         if (e !== bot.entity) return;
-        const th = walkers(bot, 48).filter(isThrower).map(d => d.position.distanceTo(bot.entity.position).toFixed(1)).join(',');
-        const near = walkers(bot, 6).map(d => `${d.name}@${d.position.distanceTo(bot.entity.position).toFixed(1)}`).join(',');
-        dbg(`hurt hp=${Math.round(bot.health)} state=${state.mode} tridents@${th} near=${near} vel=${Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z).toFixed(2)}`);
+        dbg(`hurt ${state.mode} vel=${Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z).toFixed(2)} turned=${state.turned}`);
     });
     bot.on('entityGone', (e) => { tracks.delete(e?.id); thrown.delete(e?.id); first_seen.delete(e?.id); fast.delete(e?.id); });
 }
