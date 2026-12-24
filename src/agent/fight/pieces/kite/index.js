@@ -130,6 +130,7 @@ function runLength(bot, from, dx, dz, max = 6) {
 }
 
 let heading = null; // the last chosen run direction (yaw)
+const state = { mode: 'off' }; // for the debug lines: off, run, draw, idle
 
 /** The best direction to run (yaw), or null when there is nowhere to go. */
 function chooseRun(bot, threats, now, k) {
@@ -267,7 +268,7 @@ function walkRelative(bot, run) {
 }
 
 let dbg_n = 0;
-const dbg = (msg) => { if (dbg_n++ < 40) console.log(`(lab) kite: ${msg}`); };
+const dbg = (msg) => { if (dbg_n++ < 80) console.log(`(lab) kite: ${msg}`); };
 
 // ---- the fight ---------------------------------------------------------------------------------------------------
 async function kite(bot, opt) {
@@ -299,6 +300,7 @@ async function kite(bot, opt) {
             const ttc = timeToBlow(threats, me, run); // ms to the first blow, RED walking the run meanwhile
             if (now - last_dbg > 2500) { last_dbg = now; dbg(`t=${Math.round((now - began) / 100) / 10} ttc=${Math.round(ttc)} window=${k.window === Infinity ? 'inf' : Math.round(k.window)} near=${threats.length} run=${run ? run.reach.toFixed(1) : 'none'} hp=${Math.round(bot.health)} shots=${shots}`); }
 
+            state.mode = draw ? 'draw' : 'run';
             if (draw) {
                 const held = now - draw.at;
                 const t = draw.target;
@@ -369,6 +371,7 @@ async function kite(bot, opt) {
         }
         return 'timeout';
     } finally {
+        state.mode = 'off';
         if (draw) cancelDraw(bot);
         stopKeys(bot);
         heading = null;
@@ -386,6 +389,13 @@ export function install(bot, { opt }) {
         const by = Object.values(bot.entities).filter(d => d.name === 'drowned' && d.position && d.position.offset(0, 1.5, 0).distanceTo(e.position) < 3)
             .sort((a, b) => a.position.distanceTo(e.position) - b.position.distanceTo(e.position))[0];
         if (by) thrown.set(by.id, Date.now());
+        dbg(`trident thrown ${by ? `by drowned ${by.id} at ${by.position.distanceTo(bot.entity.position).toFixed(1)}` : 'by nobody seen'} state=${state.mode}`);
+    });
+    bot.on('entityHurt', (e) => {
+        if (e !== bot.entity) return;
+        const th = walkers(bot, 48).filter(isThrower).map(d => d.position.distanceTo(bot.entity.position).toFixed(1)).join(',');
+        const near = walkers(bot, 6).map(d => `${d.name}@${d.position.distanceTo(bot.entity.position).toFixed(1)}`).join(',');
+        dbg(`hurt hp=${Math.round(bot.health)} state=${state.mode} tridents@${th} near=${near} vel=${Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z).toFixed(2)}`);
     });
     bot.on('entityGone', (e) => { tracks.delete(e?.id); thrown.delete(e?.id); first_seen.delete(e?.id); fast.delete(e?.id); });
 }
