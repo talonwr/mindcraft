@@ -374,7 +374,8 @@ export async function plan(agent, { bot, now, goes, opt }) {
     if (skills.armourPoints(bot) > opt('tactics.kite.max_armour')) return null;
     const near = walkers(bot, 32);
     if (!near.length) return null;
-    const tridents = opt('tactics.kite.tridents') && near.some(isThrower);
+    const trident_range = opt('tactics.kite.trident_range');
+    const tridents = trident_range > 0 && near.some(e => isThrower(e) && e.position.distanceTo(bot.entity.position) <= trident_range);
     const min_mobs = opt('tactics.kite.min_mobs');
     const pack = min_mobs > 0 && near.filter(e => e.position.distanceTo(bot.entity.position) <= 16).length >= min_mobs;
     if (!tridents && !pack) return null;
