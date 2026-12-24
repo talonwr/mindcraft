@@ -1,0 +1,8 @@
+{
+ "piece": "bow-fallback",
+ "by": "designer",
+ "why": "Board #3103: with bow_safety v2 (loop-0357, melee-light-noblocks-bow) golem_horde_bow lost 0.12 to the reference on the same seeds, RED dead in ~4 s. The golem is near nearly every arc, so v2 refuses nearly every shot, and then RED without a sword walks about among the horde looking for a shot (shootUntilDead, up to 8 x 3 s) and combat.js keeps starting a shooter that finds no target. v2 here: a shot refused only for a friend is fought by hand at once, and walkers a friend stands in front of are left to the melee.",
+ "options": [
+  { "path": "tactics.bow_fallback.version", "schema": { "type": "string", "enum": ["v1", "v2"] }, "default": "v1", "description": "After bow_safety v2 refuses a shot for a friend: v1 = as before (look for a shot); v2 = fight it by hand, and don't shoot walkers a friend is in front of. Needs bow_safety v2." }
+ ]
+}

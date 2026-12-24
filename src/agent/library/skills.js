@@ -687,6 +687,8 @@ function aimPoint(entity) {
 // arrow is let go when the draw ends. v2 also keeps the companion, golems and villagers out of the line of fire.
 const BOW_V1 = { clear: () => true, release: (bot) => { bot.deactivateItem(); return true; }, drop: (bot) => bot.deactivateItem() };
 const FIGHT_BOW_HOLD = () => Number(pieces.opt('tactics.bow_safety.hold_ms') ?? 0);
+// (lab) tactics.bow_fallback (pieces/bow-fallback): what follows a shot the friend check refused. v1 = as before.
+const BOW_FALLBACK_V1 = { friend: () => false, shootable: () => true };
 
 /**
  * Draws the bow fully and shoots one arrow at the entity, leading it by how it moved while the bow was drawn.
@@ -745,6 +747,8 @@ async function shootUntilDead(bot, entity, melee_range = 0, look_for_shot = true
         if (!hasBow(bot)) return 'blocked';
         if (melee_range && bot.entity.position.distanceTo(entity.position) < melee_range) return 'close';
         if (!clearShot(bot, aimPoint(entity)) || !bowAim(bot, aimPoint(entity)) || !pieces.pick('tactics.bow_safety', BOW_V1).clear(bot, entity)) {
+            // (lab) bow_fallback v2: refused only for a friend in the line: no walking about for a shot, fought by hand
+            if (pieces.pick('tactics.bow_fallback', BOW_FALLBACK_V1).friend(bot, entity, () => clearShot(bot, aimPoint(entity)) && !!bowAim(bot, aimPoint(entity)))) return 'friend';
             // step to another spot nearby and look again
             if (!look_for_shot || ++blocked > 8) return 'blocked';
             const p = bot.entity.position;
@@ -890,6 +894,7 @@ export function walkersToShoot(bot) {
             && e.position.distanceTo(me) <= SHOOT_WALKERS_TO && e.position.distanceTo(me) >= SHOOT_WALKERS_FROM && Math.abs(e.position.y - me.y) < 8
             && (pieces.pick('tactics.drowned_trident', RANGED_V1)(e) ? e.position.distanceTo(me) >= 11 || !hasMeleeWeapon(bot) : !arrivesSoon(bot, e))
             && clearShot(bot, aimPoint(e), true) && !!bowAim(bot, aimPoint(e)))
+        .filter(e => pieces.pick('tactics.bow_fallback', BOW_FALLBACK_V1).shootable(bot, e)) // (lab) bow_fallback v2: not one a friend stands in front of
         .sort((a, b) => rank(a) - rank(b));
 }
 
@@ -2166,6 +2171,8 @@ export async function attackEntity(bot, entity, kill=true) {
                 }
                 return true;
             }
+            // (lab) bow_fallback v2: 'friend' (only a friend in the line) is fought by hand below, bare-handed too
+            if (outcome !== 'friend')
             if (!melee) {
                 log(bot, `Could not get a shot at the ${entity.name}.`);
                 return false;
