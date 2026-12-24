@@ -10,6 +10,7 @@
   { "path": "tactics.kite.trident_keep", "schema": { "type": "number", "minimum": 3, "maximum": 20 }, "default": 11, "description": "Kite: blocks the run tries to keep from a trident drowned (it stops and throws at 10)." },
   { "path": "tactics.kite.min_draw", "schema": { "type": "integer", "minimum": 300, "maximum": 1100 }, "default": 600, "description": "Kite: shortest gap (ms) worth a draw; 600 ms is ~4 damage, 1000 a full 6+." },
   { "path": "tactics.kite.max_throwers", "schema": { "type": "integer", "minimum": 0, "maximum": 6 }, "default": 1, "description": "Kite: with more trident drowned than this in sight, RED draws only in a gap between throws he has seen; else he keeps sprinting across." },
+  { "path": "tactics.kite.cover", "schema": { "type": "number", "minimum": 0, "maximum": 4 }, "default": 1, "description": "Kite: how strongly the run seeks cover from trident drowned (trunks, mounds, walls between them and where it ends); 0 = ignore cover." },
   { "path": "tactics.kite.max_armour", "schema": { "type": "integer", "minimum": 0, "maximum": 20 }, "default": 20, "description": "Kite: only with this many armour points or fewer (heavy gear may do better standing to fight)." }
  ]
 }

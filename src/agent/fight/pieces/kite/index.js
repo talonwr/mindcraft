@@ -171,8 +171,14 @@ function chooseRun(bot, threats, now, k) {
             across += Math.abs((dx * to.z - dz * to.x) / l);
         }
         if (throwers.length) across /= throwers.length;
+        // cover: how many trident drowned still see RED where the run ends (a trunk, a mound or a wall between)
+        let seen = 0;
+        if (throwers.length) {
+            const eye = end.offset(0, 1.62, 0);
+            for (const m of throwers) if (lineClear(bot, eyeOf(m), eye)) seen++;
+        }
         const keep_on = heading === null ? 0 : Math.cos(yaw - heading);
-        const score = Math.min(worst, 6) * 1.0 + Math.min(reach, 6) * 0.35 + room * 0.25 + across * (imminent ? 2.0 : 0.5) + keep_on * 1.2;
+        const score = Math.min(worst, 6) * 1.0 + Math.min(reach, 6) * 0.35 + room * 0.25 + across * (imminent ? 2.0 : 0.5) + keep_on * 1.2 - seen * k.cover;
         if (!best || score > best.score) best = { yaw, score, reach };
     }
     return best;
@@ -277,7 +283,7 @@ const dbg = (msg) => { if (dbg_n++ < 80) console.log(`(lab) kite: ${msg}`); };
 
 // ---- the fight ---------------------------------------------------------------------------------------------------
 async function kite(bot, opt) {
-    const k = { keep: opt('tactics.kite.keep'), trident_keep: opt('tactics.kite.trident_keep'), min_draw: opt('tactics.kite.min_draw'), max_throwers: opt('tactics.kite.max_throwers'), window: Infinity, seeing: 0 };
+    const k = { keep: opt('tactics.kite.keep'), trident_keep: opt('tactics.kite.trident_keep'), min_draw: opt('tactics.kite.min_draw'), max_throwers: opt('tactics.kite.max_throwers'), cover: opt('tactics.kite.cover'), window: Infinity, seeing: 0 };
     bot.modes?.pause?.('unstuck');
     bot.towering = true; // (modes.js self_preservation) no "I'm dying" moveAway: the run here is the getting away
     bot.pathfinder?.setGoal?.(null);
