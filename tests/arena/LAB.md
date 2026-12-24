@@ -97,10 +97,23 @@ Every reading tool takes an optional `group` (status, history, options: a short 
 fights, replay: a setup's own group). `node tests/arena/lab.js bests` (Red only, read-only) prints each group's best
 settings and full-run score.
 
+`node tests/arena/lab.js revert --group G --to <batch id|reference> --reason "..." [--by red|lab-manager]` (Red or the
+lab manager; no MCP tool yet) puts a group's best back to an earlier one: a batch that was that group's best
+(`was-incumbent`), or the reference. It writes `results/loop/requests/pending/<id>.json`; the loop takes it at its next
+poll (outcome in `requests/done/<id>.json`): the group's best becomes that setup (its settings, its screen / medium / full
+batches, since now, `was` = the reverted one), the ledger and events get `incumbent` with `reason: revert`, the reverted
+batch becomes `was-incumbent` and its running screen / medium / full extras stop (its exam jobs run on). As after any
+change of best, queued and running screens, mediums and fulls are judged against the restored best when they finish.
+Setups already judged against the reverted best are judged again on the fights they have (only what the restored
+best's machine-matched comparison lacks runs): a screen-passer waiting for its medium and a screen rejected in a slate
+not yet done go back to `screening`; one waiting for its full whose medium was against the reverted best goes back to
+`medium-running` (the earlier result stays in `rejudged`). Use it when a best turns out overfit (the exam in
+`lab_health`); the loop itself never reverts.
+
 ## Guardrails
 
 - The exam (held-out seeds, the group's trials x 1, mbp-boss only, every other mbp-boss chunk while exams wait) runs for each group's new best and the best before it,
-  queued by the loop itself; its lines stay in `exam.jsonl` and never feed a keep / revert decision. Only `lab_health` shows it
+  queued by the loop itself; its lines stay in `exam.jsonl` and never feed the loop's keep / revert decision (only Red or the lab manager act on it, with `lab.js revert`). Only `lab_health` shows it
   (`exam: [{batch, vs, mean, ci, wmean, at}]`; a problem when the new best's CI upper bound is below 0), and an
   `exam-done` event wakes the lab manager. The Tester never sees it (status, history, results, options, `events --no-exam`).
 - Locked files (harness, scenarios, suite, scorer, runner) change only by Red, re-locked on purpose.

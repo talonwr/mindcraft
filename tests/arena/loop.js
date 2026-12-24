@@ -44,7 +44,7 @@
 // Combining the groups' best setups into RED's fight code is done by hand, outside the loop (lab.js bests).
 
 import { spawnSync, execFileSync } from 'child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, copyFileSync, renameSync, statSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, copyFileSync, renameSync, statSync, unlinkSync } from 'fs';
 import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
@@ -952,6 +952,67 @@ function slatesDone() {
         log(`slate ${id}${sl.group ? ` [${sl.group}]` : ''} done: ${results.filter(r => r.status !== 'rejected').length}/${results.length} passed`);
     }
 }
+// (lab) Red's / the lab manager's requests: results/loop/requests/pending/<id>.json, written by lab.js (validated there
+// and again here), taken at the next poll, moved to requests/done/ with the outcome ({..., done, result | problems}).
+// revert {group, to: batch id | "reference", reason, by}: the group's incumbent goes back to an earlier one of its own
+// (a batch that was its incumbent, or the reference: its screen batch, medium (= screen batch) and full batch, its
+// settings), since now, was = the reverted id; ledger + event 'incumbent' with reason 'revert'; the reverted batch is
+// was-incumbent and its running screen / medium / full extras stop (nothing is compared with it any more; its exam
+// jobs run on). As after any incumbent change, queued screens, mediums and fulls are judged against the restored
+// incumbent when they finish (evaluate reads the incumbent then). Candidates already judged against the reverted one
+// are judged again on the fights they have (re-run only what the restored incumbent's comparison lacks): a screen-passer
+// waiting for its medium, and a screen rejected in a slate not yet done, go back to 'screening'; one waiting for its full
+// whose medium was against the reverted one goes back to 'medium-running'. Their earlier result stays in B.rejudged.
+const REQUESTS = path.join(STATE_DIR, 'requests');
+function takeRequests() {
+    const dir = path.join(REQUESTS, 'pending'); if (!existsSync(dir)) return;
+    for (const f of readdirSync(dir).filter(x => x.endsWith('.json')).sort()) {
+        const file = path.join(dir, f), id = f.replace(/\.json$/, '');
+        let rq; try { rq = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { log(`request ${id}: not JSON yet (${e.message})`); continue; }
+        const g = rq.group, problems = [];
+        if (rq.kind !== 'revert') problems.push(`unknown request kind ${rq.kind}`);
+        else if (!S.groups[g]) { if (GROUPS.groups.some(x => x.group === g)) { log(`request ${id}: group ${g} is not climbed in this run: left pending`); continue; } problems.push(`no group ${g}`); }
+        const old = S.groups[g]?.incumbent, T = S.batches[rq.to];
+        if (!problems.length) {
+            if (!rq.reason) problems.push('no reason');
+            if (rq.to === old.id) problems.push(`${rq.to} is already the incumbent of ${g}`);
+            else if (rq.to !== REF && !(T && T.group === g && T.status === 'was-incumbent')) problems.push(`${rq.to}: not an earlier incumbent of ${g} (a batch of ${g} with status was-incumbent, or ${REF})`);
+        }
+        let result = null;
+        if (!problems.length) {
+            const first = S.incumbent?.id === REF ? S.incumbent : { id: REF, screen_batch: Object.values(S.batches).find(B => B.baseline)?.id, full_batch: REF, settings: refDoc.settings };
+            const to = rq.to === REF ? { id: REF, screen_batch: first.screen_batch, full_batch: first.full_batch, settings: first.settings } : { id: T.id, screen_batch: T.id, full_batch: T.id, settings: T.settings };
+            S.groups[g].incumbent = { ...JSON.parse(JSON.stringify(to)), since: now(), was: old.id, revert: { reason: rq.reason, by: rq.by ?? null, request: id } };
+            ledger({ event: 'incumbent', group: g, batch: to.id, was: old.id, reason: 'revert', why: rq.reason, by: rq.by ?? null, request: id });
+            event({ event: 'incumbent', group: g, batch: to.id, was: old.id, reason: 'revert', why: rq.reason });
+            const O = S.batches[old.id];
+            if (O) { if (O.status === 'incumbent') O.status = 'was-incumbent'; O.reverted = { at: now(), to: to.id, reason: rq.reason, request: id }; }
+            const stopped = (O?.extras ?? []).filter(x => S.batches[x]?.status === 'extra-running' && !S.batches[x].exam_of);
+            for (const x of stopped) S.batches[x].status = 'extra-cancelled';
+            if (T) T.status = 'incumbent';
+            const open = new Set(Object.entries(S.slates ?? {}).filter(([, sl]) => !sl.done).map(([k]) => k));
+            const rejudged = [];
+            for (const B of Object.values(S.batches)) {
+                if (B.group !== g || B.extra_of || B.exam_of || B.baseline) continue;
+                let back = null;
+                if (B.screen?.vs === old.screen_batch && (B.status === 'waiting' || (B.status === 'rejected' && open.has(B.slate)))) back = 'screening';
+                else if (B.status === 'waiting-full' && B.medium?.vs === old.screen_batch) back = 'medium-running';
+                if (!back) continue;
+                (B.rejudged ??= []).push({ at: now(), was: B.status, request: id, ...(back === 'screening' ? { screen: B.screen } : { medium: B.medium }) });
+                if (back === 'screening') delete B.screen; else delete B.medium;
+                B.status = back; rejudged.push(`${B.id} (${B.rejudged.at(-1).was} -> ${back})`);
+                ledger({ event: 'rejudge', batch: B.id, group: g, was: B.rejudged.at(-1).was, now: back, vs: to.screen_batch, request: id });
+            }
+            const queued = Object.values(S.batches).filter(B => B.group === g && !B.extra_of && ['screen-queued', 'screening', 'medium-queued', 'medium-running', 'full-queued', 'full-running'].includes(B.status)).map(B => B.id);
+            result = { incumbent: to.id, was: old.id, rejudged, extras_stopped: stopped, judged_against_it_when_done: queued };
+            log(`request ${id} [${g}]: incumbent reverted ${old.id} -> ${to.id} (${rq.reason}); judged again: ${rejudged.join(', ') || '-'}; extras stopped: ${stopped.join(' ') || '-'}; ${queued.length} queued / running setups are judged against ${to.id}`);
+        } else { ledger({ event: 'request-rejected', request: id, kind: rq.kind ?? null, group: g ?? null, problems }); log(`request ${id}: rejected: ${problems.join('; ')}`); }
+        mkdirSync(path.join(REQUESTS, 'done'), { recursive: true });
+        writeFileSync(path.join(REQUESTS, 'done', f), JSON.stringify({ ...rq, done: now(), ...(result ? { result } : { problems }) }, null, 1) + '\n');
+        unlinkSync(file);
+        save();
+    }
+}
 // New code on origin/combat-climb (a merged piece): stop handing out chunks, let the running ones finish, fast-forward
 // this checkout and exit 75; arena-loop.sh starts the loop again on the new commit (state resumes).
 let lastFetch = 0;
@@ -1260,7 +1321,7 @@ while (!stopping) {
         if (Date.now() - S.last_progress > argv['stall-minutes'] * 60000) finish(`no new fight in ${argv['stall-minutes']} min`);
         if ((S.bad_stages ?? 0) >= 3) finish('3 stages in a row failed');
         // new work, then hand it out
-        takeSlates(); slatesDone(); liftIdle();
+        takeRequests(); takeSlates(); slatesDone(); liftIdle();
         const holding = reloadCheck(); // new code waiting: no new chunks until the running ones end
         const free = holding ? [] : live.filter(w => !running.has(w.name) && gates[w.name]?.open);
         topUp(free.filter(w => w.prefer !== 'full').length + (inFlight(['full-queued', 'full-running']).length ? 0 : free.filter(w => w.prefer === 'full').length));

@@ -7,6 +7,7 @@
 //   status | options | history [--last 30] | results --batch A [--vs B] [--by scenario|env|tier|companion|blocks] [--stage screen|medium|full]
 //   start-test --slate <file|-> [--group G]             (Tester) queue a slate for ONE group: results/loop/slates/pending/slate-NNNN.json
 //   bests                                               (Red) each group's best setup and its full-run score (read-only)
+//   revert --group G --to <batch id|reference> --reason "..."   (Red / lab manager) the group's incumbent back to an earlier one (loop request)
 // (groups, Talon 2026-12-22) every climb is per situation group (groups.json, loop.js): status, history, results,
 // options, fights, replay, health and smoke take --group G (one group); status, history and options without it give a
 // short per-group summary. A batch belongs to one group and is judged only on that group's trials.
@@ -685,6 +686,21 @@ C.resume = () => {
     event({ event: 'lab-resumed' });
     const r = spawnSync('launchctl', ['kickstart', `gui/${process.getuid()}/com.red.arena-loop`], { encoding: 'utf8' });
     out({ ok: r.status === 0, resumed: true, kickstart: (r.stderr || r.stdout || '').trim() || 'ok' });
+};
+
+// revert --group G --to <batch id|reference> --reason "..." [--by red|lab-manager]   (Red / the lab manager)
+// the group's incumbent back to an earlier one (a batch that was its incumbent, or the reference): a request file the
+// loop takes at its next poll (loop.js takeRequests; the outcome in results/loop/requests/done/<id>.json)
+C.revert = () => {
+    const S = STATE(), g = need('group'), to = need('to'), reason = need('reason'), by = argv.by && argv.by !== true ? String(argv.by) : 'red';
+    if (!['red', 'lab-manager'].includes(by)) fail('--by red | lab-manager (only Red and the lab manager revert)');
+    const inc = needGroup(S, g).incumbent, T = S.batches[to];
+    if (to === inc.id) fail(`${to} is already the incumbent of ${g}`);
+    if (to !== REF && !(T && T.group === g && T.status === 'was-incumbent')) fail(`${to}: not an earlier incumbent of ${g} (a batch of ${g} with status was-incumbent, or ${REF})`);
+    const id = `revert-${g}-${now().replace(/[-:.]/g, '').slice(0, 15)}`;
+    const doc = { kind: 'revert', request: id, group: g, to, reason, by, created: now(), from: inc.id };
+    writeAtomic(path.join(LOOP, 'requests', 'pending', `${id}.json`), JSON.stringify(doc, null, 1) + '\n');
+    out({ ok: true, request: id, group: g, from: inc.id, to, note: 'the loop takes it at its next poll (30 s): see status --group and results/loop/requests/done/' });
 };
 
 C['wake-plan'] = () => {
