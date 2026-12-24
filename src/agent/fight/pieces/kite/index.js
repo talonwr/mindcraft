@@ -84,17 +84,22 @@ function lineClear(bot, a, b) {
 const eyeOf = (e) => e.position.offset(0, (e.height ?? 1.8) * 0.85, 0);
 const myEye = (bot) => bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
 
-/** Ms until the next throw RED must not be standing still for (Infinity when no drowned that sees him is due). */
-function throwWindow(bot, now) {
+/** The trident drowned within 48 blocks that have RED in sight. */
+const throwersInSight = (bot) => walkers(bot, 48).filter(e => isThrower(e) && lineClear(bot, eyeOf(e), myEye(bot)));
+
+/**
+ * Ms until the next throw RED must not be standing still for (Infinity when no drowned that sees him is due). strict
+ * (more throwers in sight than max_throwers): a drowned whose last throw was not seen counts as about to throw.
+ */
+function throwWindow(bot, now, seeing = throwersInSight(bot), strict = false) {
     let w = Infinity;
-    for (const e of walkers(bot, 48)) {
-        if (!isThrower(e) || !lineClear(bot, eyeOf(e), myEye(bot))) continue;
+    for (const e of seeing) {
         const last = thrown.get(e.id);
         let next;
-        if (last !== undefined) {
-            next = last + THROW_MS;
-            if (now > next + 300) next = now - last > THROW_MS * 2 + 600 ? Infinity : now; // a throw missed: due any moment; long quiet: it is after someone else
-        } else {
+        if (last !== undefined && now <= last + THROW_MS + 300) next = last + THROW_MS;
+        else if (strict) next = now;
+        else if (last !== undefined) next = now - last > THROW_MS * 2 + 600 ? Infinity : now; // a throw missed: due any moment; long quiet: it is after someone else
+        else {
             const f = first_seen.get(e.id) ?? now; // the first throw comes ~41 ticks after it takes RED for its target
             next = now - f > THROW_MS * 2 + 600 ? Infinity : Math.max(now, f + THROW_MS - 400);
         }
@@ -136,7 +141,7 @@ const state = { mode: 'off' }; // for the debug lines: off, run, draw, idle
 function chooseRun(bot, threats, now, k) {
     const me = bot.entity.position;
     const throwers = threats.filter(isThrower);
-    const imminent = k.window < 700;
+    const imminent = k.window < 700 || k.seeing > k.max_throwers;
     let best = null;
     for (const yaw of DIRS) {
         const dx = -Math.sin(yaw), dz = -Math.cos(yaw);
@@ -272,7 +277,7 @@ const dbg = (msg) => { if (dbg_n++ < 80) console.log(`(lab) kite: ${msg}`); };
 
 // ---- the fight ---------------------------------------------------------------------------------------------------
 async function kite(bot, opt) {
-    const k = { keep: opt('tactics.kite.keep'), trident_keep: opt('tactics.kite.trident_keep'), min_draw: opt('tactics.kite.min_draw'), window: Infinity };
+    const k = { keep: opt('tactics.kite.keep'), trident_keep: opt('tactics.kite.trident_keep'), min_draw: opt('tactics.kite.min_draw'), max_throwers: opt('tactics.kite.max_throwers'), window: Infinity, seeing: 0 };
     bot.modes?.pause?.('unstuck');
     bot.towering = true; // (modes.js self_preservation) no "I'm dying" moveAway: the run here is the getting away
     bot.pathfinder?.setGoal?.(null);
@@ -295,10 +300,13 @@ async function kite(bot, opt) {
             }
             quiet_since = 0;
             const me = bot.entity.position;
-            k.window = throwWindow(bot, now);
+            spotThrows(bot, now);
+            const seeing = throwersInSight(bot);
+            k.seeing = seeing.length;
+            k.window = throwWindow(bot, now, seeing, seeing.length > k.max_throwers);
             const run = chooseRun(bot, threats, now, k);
             const ttc = timeToBlow(threats, me, run); // ms to the first blow, RED walking the run meanwhile
-            if (now - last_dbg > 2500) { last_dbg = now; dbg(`t=${Math.round((now - began) / 100) / 10} ttc=${Math.round(ttc)} window=${k.window === Infinity ? 'inf' : Math.round(k.window)} near=${threats.length} run=${run ? run.reach.toFixed(1) : 'none'} hp=${Math.round(bot.health)} shots=${shots}`); }
+            if (now - last_dbg > 2500) { last_dbg = now; dbg(`t=${Math.round((now - began) / 100) / 10} seeing=${k.seeing} ttc=${Math.round(ttc)} window=${k.window === Infinity ? 'inf' : Math.round(k.window)} near=${threats.length} run=${run ? run.reach.toFixed(1) : 'none'} hp=${Math.round(bot.health)} shots=${shots}`); }
 
             state.mode = draw ? 'draw' : 'run';
             if (draw) {
@@ -312,7 +320,7 @@ async function kite(bot, opt) {
                 if (aim) await bot.look(aim.yaw, aim.pitch, true);
                 // walk the run while drawing (no sprint with the bow up): away from the pack, across a throw
                 walkRelative(bot, run);
-                const danger = ttc < 250;
+                const danger = ttc < 250 || (draw.window && throwWindow(bot, now, undefined, k.seeing > k.max_throwers) < 100);
                 if (held >= draw.until || (danger && held >= 450)) {
                     await pick('tactics.bow_safety', BOW_V1).release(bot, t, { held });
                     shots++;
@@ -327,7 +335,9 @@ async function kite(bot, opt) {
             }
 
             // a gap: draw
-            const budget = Math.min(FULL_DRAW, ttc - 250);
+            // in sight of more trident drowned than max_throwers, a throw is always on its way: no standing to draw
+            // (the bow up slows RED to a crawl) unless the throws seen leave a gap
+            const budget = Math.min(FULL_DRAW, ttc - 250, k.window - 150);
             if (budget >= k.min_draw && now - last_pick > 100 && now - last_cancel > 300) {
                 last_pick = now;
                 const target = pickTarget(bot, threats, now);
@@ -338,7 +348,7 @@ async function kite(bot, opt) {
                         const a = aimAt(bot, aimPoint(target), arrowSpeed(budget));
                         if (a) await bot.look(a.yaw, a.pitch, true);
                         bot.activateItem();
-                        draw = { target, at: Date.now(), until: budget };
+                        draw = { target, at: Date.now(), until: budget, window: k.window < Infinity };
                         walkRelative(bot, run);
                         await bot.waitForTicks(1);
                         continue;
@@ -381,16 +391,27 @@ async function kite(bot, opt) {
     }
 }
 
+/** A trident that has just appeared near a drowned is its throw (looked for every tick: the spawn event's name is not always there yet). */
+const seen_tridents = new Set();
+let names_logged = 0;
+const named = new Set();
+function spotThrows(bot, now) {
+    for (const e of Object.values(bot.entities)) {
+        if (!e?.position || seen_tridents.has(e.id)) continue;
+        const name = e.name ?? e.displayName ?? '';
+        if (e.type !== 'mob' && e.type !== 'hostile' && e.type !== 'player' && !named.has(name) && names_logged++ < 8) { named.add(name); dbg(`entity kind seen: ${name} (${e.type})`); }
+        if (!/trident/i.test(name)) continue;
+        seen_tridents.add(e.id);
+        const by = Object.values(bot.entities).filter(d => d.name === 'drowned' && d.position && d.position.offset(0, 1.5, 0).distanceTo(e.position) < 4)
+            .sort((a, b) => a.position.distanceTo(e.position) - b.position.distanceTo(e.position))[0];
+        if (by) thrown.set(by.id, now);
+        dbg(`trident ${by ? `from drowned at ${by.position.distanceTo(bot.entity.position).toFixed(1)}` : `at ${e.position.distanceTo(bot.entity.position).toFixed(1)}, nobody beside it`} state=${state.mode}`);
+    }
+}
+
 /** Once per bot: a trident appearing beside a drowned is its throw. */
 export function install(bot, { opt }) {
     if (!opt('tactics.kite.on')) return;
-    bot.on('entitySpawn', (e) => {
-        if (e?.name !== 'trident' || !e.position) return;
-        const by = Object.values(bot.entities).filter(d => d.name === 'drowned' && d.position && d.position.offset(0, 1.5, 0).distanceTo(e.position) < 3)
-            .sort((a, b) => a.position.distanceTo(e.position) - b.position.distanceTo(e.position))[0];
-        if (by) thrown.set(by.id, Date.now());
-        dbg(`trident thrown ${by ? `by drowned ${by.id} at ${by.position.distanceTo(bot.entity.position).toFixed(1)}` : 'by nobody seen'} state=${state.mode}`);
-    });
     bot.on('entityHurt', (e) => {
         if (e !== bot.entity) return;
         const th = walkers(bot, 48).filter(isThrower).map(d => d.position.distanceTo(bot.entity.position).toFixed(1)).join(',');
