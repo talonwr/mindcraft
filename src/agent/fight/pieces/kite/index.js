@@ -135,7 +135,6 @@ function runLength(bot, from, dx, dz, max = 6) {
 }
 
 let heading = null; // the last chosen run direction (yaw)
-const state = { mode: 'off', turned: 0 }; // for the debug lines: off, run, draw, idle
 
 /** The best direction to run (yaw), or null when there is nowhere to go. */
 function chooseRun(bot, threats, now, k) {
@@ -314,13 +313,11 @@ async function kite(bot, opt) {
             let run = last_run;
             if (!run || now - run_at >= 300 || runLength(bot, me, -Math.sin(run.yaw), -Math.cos(run.yaw), 2) < 1.4) {
                 const nr = chooseRun(bot, threats, now, k);
-                if (nr && run && Math.abs(Math.atan2(Math.sin(nr.yaw - run.yaw), Math.cos(nr.yaw - run.yaw))) > 0.5) state.turned++;
                 run = last_run = nr; run_at = now;
             }
             const ttc = timeToBlow(threats, me, run); // ms to the first blow, RED walking the run meanwhile
             if (!last_dbg && now - began > 5000) { last_dbg = now; dbg(`t=${Math.round((now - began) / 100) / 10} seeing=${k.seeing} ttc=${Math.round(ttc)} window=${k.window === Infinity ? 'inf' : Math.round(k.window)} near=${threats.length} run=${run ? run.reach.toFixed(1) : 'none'} hp=${Math.round(bot.health)} shots=${shots}`); }
 
-            state.mode = draw ? 'draw' : 'run';
             if (draw) {
                 const held = now - draw.at;
                 const t = draw.target;
@@ -393,7 +390,6 @@ async function kite(bot, opt) {
         }
         return 'timeout';
     } finally {
-        state.mode = 'off';
         if (draw) cancelDraw(bot);
         stopKeys(bot);
         heading = null;
@@ -422,10 +418,6 @@ function spotThrows(bot, now) {
 /** Once per bot: a trident appearing beside a drowned is its throw. */
 export function install(bot, { opt }) {
     if (!opt('tactics.kite.on')) return;
-    bot.on('entityHurt', (e) => {
-        if (e !== bot.entity) return;
-        dbg(`hurt ${state.mode} vel=${Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z).toFixed(2)} turned=${state.turned}`);
-    });
     bot.on('entityGone', (e) => { tracks.delete(e?.id); thrown.delete(e?.id); first_seen.delete(e?.id); fast.delete(e?.id); });
 }
 
