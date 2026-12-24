@@ -158,7 +158,8 @@ class Harness {
         // "!clear" from a player starts the harness's conversation over
         if (source !== 'system' && /^!clear\b/i.test(message.trim())) this.event({ kind: 'clear', player: source });
         else if (source === 'system') this.event({ kind: 'system', text: message });
-        else this.event({ kind: 'chat', player: source, text: message });
+        // the speaker's account UUID, so Red can tell Talon's verified player from someone using his name
+        else this.event({ kind: 'chat', player: source, uuid: this.agent.bot.players?.[source]?.uuid, text: message });
         return false;
     }
 
