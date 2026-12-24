@@ -4638,7 +4638,9 @@ export function threatCostAt(list, x, y, z) {
 // dark up to dark_step a block (twice or three times a step), and cave_air (carved caves) a little more again.
 // A block to be dug has no light of its own: it is counted with the light of the open block over it, so a
 // block dug out of a wall on the surface is cheap and a tunnel into a hill is not. Underground is dear,
-// never forbidden: with no way over the top, the walk still goes under.
+// never forbidden: with no way over the top, the walk still goes under. A block is dark only with a roof over it
+// (a solid block that is not leaves or a log, within 24 up): the sky light the bot is sent is 0 in places under
+// open sky.
 export const OVERLAND = {
     dark_step: 4,      // the most a block in the dark adds, about ten times what the step itself costs
     light_free: 12,    // a block with at least this much sky light costs nothing more
@@ -4692,7 +4694,12 @@ export function overlandStep(blockAt, light_ok = true) {
         const known = cache.get(key);
         if (known !== undefined) return known;
         const sky = skyOf(block, pos.x, pos.y, pos.z);
-        const dark = Math.min(1, Math.max(0, (OVERLAND.light_free - sky) / span));
+        let dark = Math.min(1, Math.max(0, (OVERLAND.light_free - sky) / span));
+        // (jitter) dark only under a roof. The sky light the bot has is 0 in whole stretches of open ground
+        // under nothing at all (sections whose light it never got right): the dunes cost as much as a cave, the
+        // searches spread 10 to 50 times as far and ran out of time, and the bot walked their guesses round
+        // nothing, back and forth
+        if (dark > 0 && light_ok && !roofOver(pos.x, pos.y, pos.z)) dark = 0;
         const cost = OVERLAND.dark_step * dark + (block.name === 'cave_air' ? OVERLAND.cave_air : 0);
         cache.set(key, cost);
         return cost;
@@ -4800,9 +4807,11 @@ export async function leading(bot, player, fn, options = {}) {
 // (seed), or the guess it is following. A newer guess replaces it only if it goes on the same way (its next
 // steps are the bot's next steps), if it comes much nearer the goal (a change of mind worth turning for), or
 // once the way being followed is walked to its end. A search that is done is taken as it is.
-// And no sprint with jumps (hopRun) while a search runs: every result it hands out, the same way or not, drops
-// the jump the bot is in (hop), and a bot in the air above its next node does not count it reached. It came down
-// past it, and turned back for it: the hop back and forth at the start of a walk.
+// Every result a search hands out dropped the jump of a sprint with jumps the bot was in (hop), and a bot in the
+// air above its next node does not count it reached: it came down past it, and turned back for it. The
+// pathfinder now keeps the jump when the new path is the old one over the jump's stretch, which a held way is.
+// (Sprint jumps were first turned off for as long as a search ran, but a long walk is searching most of the
+// way, and walked a third slower for it.)
 // The guess is changed in the 'path_update' listener: the pathfinder hands its result out there and then walks
 // that same array (results.path).
 export const HOLD_WAY = {
@@ -4812,8 +4821,6 @@ export const HOLD_WAY = {
 export function holdTheWay(bot, goal, seed = null) {
     let walking = null; // the array the pathfinder walks, shortened by it as nodes are reached
     let first = true;
-    const hops = bot.pathfinder.sprintJump;
-    const searching = (yes) => { if (hops !== undefined) bot.pathfinder.sprintJump = yes ? false : hops; };
     const copy = (nodes) => nodes.map(n => Object.assign(Object.create(Object.getPrototypeOf(n)), n,
         { toBreak: n.toBreak.slice(), toPlace: n.toPlace.slice() }));
     const endH = (nodes) => nodes.length ? goal.heuristic(nodes[nodes.length - 1]) : Infinity;
@@ -4823,7 +4830,6 @@ export function holdTheWay(bot, goal, seed = null) {
         if (!Array.isArray(guess)) return;
         const was_first = first;
         first = false;
-        searching(results.status === 'partial');
         if (results.status !== 'partial') { walking = guess.length ? guess : null; return; }
         if (was_first && seed && seed.path.length && bot.pathfinder.movements === seed.movements &&
             bot.entity.position.distanceTo(seed.from) <= HOLD_WAY.seed_from) {
@@ -4846,7 +4852,6 @@ export function holdTheWay(bot, goal, seed = null) {
     return () => {
         bot.removeListener('path_update', onUpdate);
         bot.removeListener('path_reset', onReset);
-        searching(false);
     };
 }
 

@@ -119,7 +119,7 @@ test('goTo commits to its way: round the hill from the first step, never back an
     const where = early.map(p => `${p.x.toFixed(1)},${p.z.toFixed(1)}`).join(' ');
     assert.ok(early.every(p => p.x < 2.5), `no steps on toward the hill first: ${where}`);
     assert.ok(Math.abs(early.at(-1).z) > 3, `but out toward its end: ${where}`);
-    assert.equal(bot.pathfinder.sprintJump, true, 'the sprint with jumps is given back after the walk');
+    assert.equal(bot.pathfinder.sprintJump, true, 'the sprint with jumps is left on');
 });
 
 test('goTo lead=<player> still walks, overland, and does not turn back', async () => {
@@ -165,7 +165,7 @@ test('holdTheWay: the seed is walked while the search runs, and a guess that tur
     bot.emit('path_update', first);
     assert.deepEqual(first.path.map(n => n.hash), seed.path.map(n => n.hash), 'the first guess is the seed');
     assert.notEqual(first.path[0], seed.path[0], 'a copy: the pathfinder takes the digs off its own nodes');
-    assert.equal(bot.pathfinder.sprintJump, false, 'no hops while the search runs');
+    assert.equal(bot.pathfinder.sprintJump, true, 'sprint jumps stay on while the search runs (the pathfinder keeps a jump over a held way)');
     first.path.splice(0, 2); // the pathfinder walks it
     const other = { status: 'partial', path: line(1, 8, -2) };
     bot.emit('path_update', other);
@@ -216,4 +216,43 @@ test('holdTheWay: a seed is not used from somewhere else, or for other movements
     bot2.emit('path_update', first2);
     assert.equal(first2.path[0].hash, '1,64,0');
     release2();
+});
+
+// (jitter, mid-walk) Open ground as the bot is sent it: stone at y 63, air over it with sky light 0 (whole
+// stretches of the dunes came so, under nothing at all). A roof of stone from x 20 to 25 at y 68 over part of it.
+function openWorld({ roof = false } = {}) {
+    const ids = { stone: registry.blocksByName.stone, air: registry.blocksByName.air };
+    return (pos) => {
+        const x = Math.floor(pos.x), y = Math.floor(pos.y), z = Math.floor(pos.z);
+        if (Math.abs(z) > 40 || x < -30 || x > 120) return null;
+        const name = y <= 63 || (roof && y === 68 && x >= 20 && x <= 25) ? 'stone' : 'air';
+        const b = Block.fromStateId(ids[name].defaultState, 0);
+        b.position = new Vec3(x, y, z);
+        b.skyLight = 0;
+        return b;
+    };
+}
+
+test('overland: open ground with no sky light (as the bot gets it) is not dark; the same under a roof is', () => {
+    const blockAt = openWorld({ roof: true });
+    const step = skills.overlandStep((x, y, z) => blockAt(new Vec3(x, y, z)), true);
+    assert.equal(step(blockAt(new Vec3(5, 64, 0))), 0, 'nothing over it: open ground, whatever its light says');
+    assert.equal(step(blockAt(new Vec3(5, 63, 0))), 0, 'and a block of it to dig');
+    assert.equal(step(blockAt(new Vec3(22, 64, 0))), skills.OVERLAND.dark_step, 'under the roof, with no light: dark');
+});
+
+test('goTo across open ground with no sky light: the way straight on, sprint jumps while the search runs, never back', async () => {
+    // a search a small slice a tick, so that it runs on for a good part of the walk and the bot walks its guesses
+    const bot = fakeBot(openWorld(), 0.3);
+    const goal = new pf.goals.GoalNear(90, 64, 0, 1);
+    let partial = 0, hops_searching = 0;
+    bot.on('path_update', (r) => { if (r.status === 'partial') partial++; });
+    bot.on('physicsTick', () => { if (bot.pathfinder._how === 'hop' && !bot.entity.onGround && partial && bot.listenerCount('path_update') > 1) hops_searching++; });
+    const { ok, track } = await walk(bot, goal, () => skills.goToGoal(bot, goal));
+    assert.equal(ok, true);
+    assert.ok(goal.isEnd(bot.entity.position.floored()), `arrived (at ${bot.entity.position})`);
+    assert.deepEqual(reversals(track), [], 'the bot never turned back');
+    assert.ok(track.every(p => Math.abs(p.z) < 2), 'straight on: no way round open ground as if it were a cave');
+    assert.ok(partial > 0, 'the search ran on while the bot walked');
+    assert.ok(hops_searching > 0, 'and the bot ran with sprint jumps meanwhile');
 });

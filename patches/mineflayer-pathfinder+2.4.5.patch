@@ -1,5 +1,5 @@
 diff --git a/node_modules/mineflayer-pathfinder/index.js b/node_modules/mineflayer-pathfinder/index.js
-index b38bd30..62e42bb 100644
+index b38bd30..2724b98 100644
 --- a/node_modules/mineflayer-pathfinder/index.js
 +++ b/node_modules/mineflayer-pathfinder/index.js
 @@ -14,6 +14,7 @@ const interactableBlocks = require('./lib/interactable.json')
@@ -545,7 +545,7 @@ index b38bd30..62e42bb 100644
      if (isPositionNearPath(oldBlock.position, path) && oldBlock.type !== newBlock.type) {
        resetPath('block_updated', false)
      }
-@@ -416,7 +777,88 @@ function inject (bot) {
+@@ -416,7 +777,97 @@ function inject (bot) {
      }
    })
  
@@ -556,6 +556,15 @@ index b38bd30..62e42bb 100644
 +  // the bot is fed (a jump at a sprint costs twice the food of the ground it covers). Returns the direction
 +  // and how many nodes lie on the stretch, or null.
 +  const HOP_RUN = 6
++  // whether paths a and b begin with the same n nodes (as far as the shorter one goes: a guess of the search
++  // that is the old way, only not as long yet, is the same way)
++  function samePathAhead (a, b, n) {
++    if (a === b) return true
++    const m = Math.min(n, a.length, b.length)
++    if (m === 0) return false
++    for (let i = 0; i < m; i++) if (a[i].hash !== b[i].hash) return false
++    return true
++  }
 +  function hopRun (p) {
 +    if (!bot.pathfinder.sprintJump || !bot.entity.onGround || bot.entity.isInWater || bot.food < 14) return null
 +    if (Math.abs(p.y - Math.round(p.y)) > 0.01) return null
@@ -634,7 +643,7 @@ index b38bd30..62e42bb 100644
      // Test freemotion
      if (stateMovements && stateMovements.allowFreeMotion && stateGoal && stateGoal.entity) {
        const target = stateGoal.entity
-@@ -439,20 +881,53 @@ function inject (bot) {
+@@ -439,20 +890,57 @@ function inject (bot) {
        }
      }
  
@@ -657,8 +666,12 @@ index b38bd30..62e42bb 100644
        pathFromPlayer(results.path)
        bot.emit('path_update', results)
 +      const previousNode = path[0]
++      const previousPath = path
        path = results.path
-+      hop = null
++      // (jitter) a jump of a sprint with jumps goes on when the new path is the old one over the stretch the jump
++      // may pass in the air (a search still running hands out the way being walked, see skills holdTheWay).
++      // Dropped, the bot came down past its node and turned back for it
++      if (hop && !samePathAhead(previousPath, path, hop.left + 1)) hop = null
        astartTimedout = results.status === 'partial'
 +      lastStatus = results.status
 +      // A placement that was started for a node of the old path means nothing on the new one.
@@ -689,7 +702,7 @@ index b38bd30..62e42bb 100644
      if (path.length === 0) {
        lastNodeTime = performance.now()
        if (stateGoal && stateMovements) {
-@@ -463,39 +938,124 @@ function inject (bot) {
+@@ -463,39 +951,124 @@ function inject (bot) {
              fullStop()
            }
          } else if (!pathUpdated) {
@@ -821,7 +834,7 @@ index b38bd30..62e42bb 100644
              })
          }
  
-@@ -512,54 +1072,106 @@ function inject (bot) {
+@@ -512,54 +1085,106 @@ function inject (bot) {
      // Handle block placement
      // TODO: sneak when placing or make sure the block is not interactive
      if (placing || nextPoint.toPlace.length > 0) {
@@ -934,7 +947,7 @@ index b38bd30..62e42bb 100644
                  resetPath('place_error')
                })
                .then(() => {
-@@ -568,7 +1180,9 @@ function inject (bot) {
+@@ -568,7 +1193,9 @@ function inject (bot) {
                  lastNodeTime = performance.now()
                })
            })
@@ -945,7 +958,7 @@ index b38bd30..62e42bb 100644
        }
        return
      }
-@@ -576,13 +1190,64 @@ function inject (bot) {
+@@ -576,13 +1203,64 @@ function inject (bot) {
      let dx = nextPoint.x - p.x
      const dy = nextPoint.y - p.y
      let dz = nextPoint.z - p.z
@@ -1011,7 +1024,7 @@ index b38bd30..62e42bb 100644
        path.shift()
        if (path.length === 0) { // done
          // If the block the bot is standing on is not a full block only checking for the floored position can fail as
-@@ -598,39 +1263,139 @@ function inject (bot) {
+@@ -598,39 +1276,139 @@ function inject (bot) {
        nextPoint = path[0]
        if (nextPoint.toBreak.length > 0 || nextPoint.toPlace.length > 0) {
          fullStop()
