@@ -107,6 +107,25 @@ const count = async (selector) => {
     return m ? Number(m[1]) : /test failed/i.test(reply) ? 0 : null;
 };
 const box = `x=${CX - H - 3},y=${Y - 4},z=${CZ - H - 3},dx=${2 * H + 6},dy=48,dz=${2 * H + 6}`;
+// Entity leak (2026-12-25): a wither that followed RED out of the box (to the lobby, or up) outlived the box kill and,
+// persistent, roamed into the other arenas (0.9% of fights since 2026-12-22 died to "a skull from wither"). Every mob
+// carries its slot's tag; clearArena() kills this slot's mobs wherever they are, everything not a player in this
+// slot's zone (half way to the next arena, 120 blocks on: strays, skulls, fireballs, arrows from any slot), and any
+// arena mob from before the tags. At startup, at each fight's start and end, and on shutdown.
+const OWN = `arena_s${SLOT}`;
+const zone = `x=${CX - 59},y=-64,z=${CZ - 59},dx=118,dy=384,dz=118`;
+// outside every arena's zone (arenas sit on z = 0, x = 120k): north, south and west of them all. Strays end up there
+// (2026-12-25 on mbp-boss: 16 withers at z +112..+130 and -176, 5,488 wither skulls, 93 ghasts)
+const OUTSIDE = ['x=-2000,y=-64,z=60,dx=12000,dy=384,dz=2000', 'x=-2000,y=-64,z=-2060,dx=12000,dy=384,dz=2000', 'x=-2000,y=-64,z=-59,dx=1940,dy=384,dz=118'];
+const tagged = (nbt) => nbt.replace(/Tags:\[/, `Tags:["${OWN}","arena_slot",`);
+async function clearArena() {
+    await run(`kill @e[type=!player,${box}]`);
+    await run(`kill @e[tag=${OWN}]`);
+    await run(`kill @e[type=!player,${zone}]`);
+    await run('kill @e[tag=arena_mob,tag=!arena_slot]');
+    await run('kill @e[tag=arena_golem,tag=!arena_slot]');
+    for (const band of OUTSIDE) await run(`kill @e[type=!player,${band}]`);
+}
 
 // ---- the world, once -------------------------------------------------------------------------------------------
 const GAMERULES = [['spawn_mobs', 'doMobSpawning', false], ['advance_time', 'doDaylightCycle', false], ['advance_weather', 'doWeatherCycle', false],
@@ -166,7 +185,7 @@ let stopping = false;
 async function shutdown(code) {
     if (stopping) return;
     stopping = true;
-    try { await run(`kill @e[type=!player,${box}]`); } catch { /* server gone */ }
+    try { await clearArena(); } catch { /* server gone */ }
     try { await agent.stop(); } catch { /* */ }
     try { await companion?.stop(); } catch { /* not made yet */ }
     try { await observer.stop(); } catch { /* */ }
@@ -177,7 +196,7 @@ process.on('SIGINT', () => shutdown(130));
 process.on('SIGTERM', () => shutdown(143));
 process.on('unhandledRejection', (err) => { console.error(err); shutdown(1); }); // (phase 2b) never leave the bot behind
 
-await run(`kill @e[type=!player,${box}]`);
+await clearArena();
 await buildArena();
 if (!SLOT) await run(`setworldspawn ${ARENA.lobby.join(' ')}`);
 await run(`forceload add ${CX - H - 2} ${CZ - H - 2} ${CX + H + 2} ${CZ + H + 2}`).catch(() => {});
@@ -251,7 +270,7 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
     const record = wantsVideo(scenario_name, repeat);
     if (!agent.inGame() && !await agent.waitInGame(60)) throw new Error(`${R} is not in the game. See ${agent.log_path}`);
 
-    await run(`kill @e[type=!player,${box}]`);
+    await clearArena();
     const terrain = await buildArena(env_name, rng(trial ? `${env_name}:${seed}` : `${env_name}:${repeat}`));
     await run(`tp ${CONFIG.cam_name} ${CX} ${Y + 22} ${CZ}`);
     let recorder = null, cam_timer = null;
@@ -292,14 +311,14 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
     }
     let provoked = 0;
     for (const mob of mobs) {
-        let nbt = mobNbt(mob);
+        let nbt = tagged(mobNbt(mob));
         if (mob.provoke && red_uuid) nbt = nbt.replace(/}$/, `,AngryAt:[I;${comp_uuid && level !== 'hiding' && provoked++ % 2 === 1 ? comp_uuid : red_uuid}],AngerTime:2400}`); // (climb) every other one at the companion
         const spot = settle(terrain, mob.at, taken); // the terrain's own place for it: out of trunks, water and rock
         taken.push(spot.at);
         const reply = await run(`summon ${mob.type} ${CX + spot.at[0] + 0.5} ${Y + (mob.dy ?? 0) + spot.dy} ${CZ + spot.at[1] + 0.5} ${nbt}`);
         if (!/Summoned/i.test(reply)) console.log(`  summon ${mob.type} failed: ${reply}`);
     }
-    if (scenario.golem) { const g = settle(terrain, [3, 1], taken); await run(`summon iron_golem ${CX + g.at[0] + 0.5} ${Y + g.dy} ${CZ + g.at[1] + 0.5} {Tags:["arena_golem"],PlayerCreated:1b,PersistenceRequired:1b}`); }
+    if (scenario.golem) { const g = settle(terrain, [3, 1], taken); await run(`summon iron_golem ${CX + g.at[0] + 0.5} ${Y + g.dy} ${CZ + g.at[1] + 0.5} {Tags:["${OWN}","arena_slot","arena_golem"],PlayerCreated:1b,PersistenceRequired:1b}`); }
     const total = mobs.length;
     const summoned = await count(`@e[tag=arena_mob,${box}]`);
     observer.begin();
@@ -382,7 +401,7 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
             result.video = { file, speed, from_ms: from, lead_ms: lead, map: video_map.map(([t, ms]) => [t, ms - lead]) };
         } catch (err) { result.video = { error: err.message }; }
     }
-    await run(`kill @e[type=!player,${box}]`);
+    await clearArena();
     let extra = {}; // (lab replay) only with --timeline / --record: a plain run's lines are as before
     if (TIMELINE_RAW) {
         const head = { k: 'fight', trial_id: trial?.trial_id ?? null, batch: argv.batch ?? null, scenario: scenario_name, tier: tier_name, env: env_name, blocks: trial?.blocks ?? null,
