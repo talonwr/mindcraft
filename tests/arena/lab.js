@@ -180,9 +180,9 @@ function tailFile(f, bytes = 400000) {
 function loopWorkers() {
     const W = WORKERS(), log = tailFile(LOOP_LOG, 200000).split('\n');
     const last = [...log].reverse().find(l => / loop fights/.test(l)) ?? '';
-    const closed = {}; const m = /closed (.*?); incumbent/.exec(last);
+    const closed = {}; const m = /closed (.*?)(?:; |$)/.exec(last); // the list ends at the next "; " (then "groups ..."; "incumbent ..." before the groups) or the line
     if (m && m[1] !== '-') for (const part of m[1].split(/, (?=[\w-]+ \()/)) { const x = /^([\w-]+) \((.*)\)$/.exec(part.trim()); if (x) closed[x[1]] = x[2]; }
-    const running = {}; const r = /running (.*?); queued/.exec(last);
+    const running = {}; const r = /running (.*?)(?:; |$)/.exec(last);
     if (r && r[1] !== '-') for (const p of r[1].split(' ')) { const [w, what] = p.split(':'); if (what) running[w] = /\/exam#/.test(what) ? 'a lab-manager job' : what; }
     return { at: last.slice(0, 20).trim() || null, workers: W.workers.map(w => w.disabled ? { name: w.name, open: false, why: `disabled: ${w.why_disabled ?? ''}`.trim() }
         : { name: w.name, open: !closed[w.name], why: closed[w.name] ?? (running[w.name] ? `running ${running[w.name]}` : 'open'), arenas: w.arenas, time_scale: w.time_scale ?? W.time_scale }) };
