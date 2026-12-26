@@ -9,7 +9,7 @@
 // the companion and ~2.5% of all fights a golem (melee-heavy reference: 111 + 73 of 2,700 fights scored 0 that way;
 // melee-heavy-bow 175 + 135).
 //
-// v2 wraps bot.attack once (install): when RED holds a sword, stands on the ground (a sweep needs it) and a friend
+// v2 wraps bot.attack once (install): when RED holds a sword and a friend
 // (another player not in spectator, an iron/snow golem, a villager) is in or near the sweep box, the blow is sent as a
 // sprint hit: start_sprinting goes out right before the attack packet (the server sets its knockback flag, which rules
 // the sweep out), and stop_sprinting after it unless RED was sprinting anyway. The packet is written even when
@@ -18,7 +18,7 @@
 import { opt } from '../index.js';
 
 const FRIENDS = new Set(['iron_golem', 'snow_golem', 'villager']);
-const margin = () => Number(opt('tactics.swing_safety.margin') ?? 0.4);
+const margin = () => Number(opt('tactics.swing_safety.margin') ?? 0.6);
 let logged = 0;
 const note = (msg) => { if (logged++ < 40) console.log(`(lab) swing-safety: ${msg}`); };
 
@@ -76,7 +76,8 @@ function wrap(bot) {
     console.log(`(lab) swing-safety: on (margin ${margin()})`);
     bot.attack = function (target, ...rest) {
         let friend = null;
-        try { friend = sweeps(bot) && bot.entity?.onGround ? friendInSweep(bot, target) : null; } catch (err) { friend = null; }
+        // on the ground or not: the client's onGround may be a tick off the server's
+        try { friend = sweeps(bot) ? friendInSweep(bot, target) : null; } catch (err) { friend = null; }
         if (!friend) return attack.call(bot, target, ...rest);
         const was = !!bot.controlState?.sprint;
         try { sprintPacket(bot, true); } catch (err) { /* not connected: the plain blow */ }
