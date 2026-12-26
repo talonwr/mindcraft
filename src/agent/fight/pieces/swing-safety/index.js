@@ -61,11 +61,17 @@ function sprintPacket(bot, on) {
     });
 }
 
-/** Once per bot: the guarded swing (only with tactics.swing_safety.version v2). */
+/** Once per bot: the guarded swing (only with tactics.swing_safety.version v2). The pieces install right after
+ *  initBot, before mineflayer's plugins have put bot.attack on the bot: then it is wrapped at spawn. */
 export function install(bot) {
-    if (opt('tactics.swing_safety.version') !== 'v2' || bot._swingSafety) return;
+    if (opt('tactics.swing_safety.version') !== 'v2') return;
+    if (typeof bot.attack === 'function') wrap(bot);
+    else bot.once('spawn', () => wrap(bot));
+}
+
+function wrap(bot) {
     const attack = bot.attack;
-    if (typeof attack !== 'function') return;
+    if (bot._swingSafety || typeof attack !== 'function') { if (!bot._swingSafety) note('no bot.attack to guard'); return; }
     bot._swingSafety = true;
     console.log(`(lab) swing-safety: on (margin ${margin()})`);
     bot.attack = function (target, ...rest) {
