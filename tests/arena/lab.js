@@ -6,6 +6,7 @@
 //
 //   status | options | history [--last 30] | results --batch A [--vs B] [--by scenario|env|tier|companion|blocks] [--stage screen|medium|full]
 //   start-test --slate <file|-> [--group G]             (Tester) queue a slate for ONE group: results/loop/slates/pending/slate-NNNN.json
+//                                                       ("retest_best": true in the slate re-runs the group's best's full, first)
 //   bests                                               (Red) each group's best setup and its full-run score (read-only)
 //   revert --group G --to <batch id|reference> --reason "..."   (Red / lab manager) the group's incumbent back to an earlier one (loop request)
 // (groups, Talon 2026-12-22) every climb is per situation group (groups.json, loop.js): status, history, results,
@@ -400,14 +401,26 @@ C['start-test'] = () => {
         else if (!['screen-queued', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running'].includes(B.status)) problems.push(`cancel: ${b}: not queued, waiting, in a medium or in a full run (${B.status})`);
         else cancel.push(b);
     }
-    if (!setups.length && !mediums.length && !fulls.length && !cancel.length) return out({ slate: null, group: g, accepted: 0, problems: problems.length ? problems : ['nothing to queue'] });
+    // (2026-12-26) retest_best: true re-runs the group's best's full (all its trials x 3, mbp-boss, ahead of every other
+    // full); when it is done its fights are the best's full that every later full is judged against (fulls of the group
+    // finishing meanwhile wait for it). For a best whose full is old (an older harness / arena) or "reference".
+    let retestBest = false;
+    if (doc.retest_best !== undefined && doc.retest_best !== false) {
+        const open = Object.values(S.batches).find(B => B.retest_best && B.group === g && ['full-queued', 'full-running'].includes(B.status));
+        const pend = existsSync(path.join(SLATES, 'pending')) ? readdirSync(path.join(SLATES, 'pending')).filter(f => f.endsWith('.json')).find(f => { const d = readJSON(path.join(SLATES, 'pending', f), {}); return d.group === g && d.retest_best; }) : null;
+        if (doc.retest_best !== true) problems.push('retest_best: true or leave it out');
+        else if (pend) problems.push(`retest_best: the pending ${pend.replace(/\.json$/, '')} already re-runs ${inc.id}'s full`);
+        else if (open) problems.push(`retest_best: ${open.id} already re-runs ${open.retest_best}'s full`);
+        else retestBest = true;
+    }
+    if (!setups.length && !mediums.length && !fulls.length && !cancel.length && !retestBest) return out({ slate: null, group: g, accepted: 0, problems: problems.length ? problems : ['nothing to queue'] });
     mkdirSync(path.join(SLATES, 'pending'), { recursive: true });
     const used = [...['pending', 'accepted', 'done', 'rejected', ''].flatMap(d => existsSync(path.join(SLATES, d)) ? readdirSync(path.join(SLATES, d)) : []), ...Object.keys(S.slates ?? {}).map(k => `${k}.json`)]
         .map(n => Number((/^slate-(\d+)\.json$/.exec(n) ?? [])[1] ?? 0));
     const num = updateLab((L2) => { const n = Math.max(L2.slates.next ?? 1, ...used.map(x => x + 1)); L2.slates.next = n + 1; return n; });
     const id = `slate-${String(num).padStart(4, '0')}`;
-    writeAtomic(path.join(SLATES, 'pending', `${id}.json`), JSON.stringify({ slate: id, group: g, created: now(), by: 'tester', note: doc.note ?? '', setups, mediums, fulls, cancel, problems }, null, 1) + '\n');
-    out({ slate: id, group: g, accepted: setups.length, mediums, fulls, cancel, problems });
+    writeAtomic(path.join(SLATES, 'pending', `${id}.json`), JSON.stringify({ slate: id, group: g, created: now(), by: 'tester', note: doc.note ?? '', setups, mediums, fulls, cancel, ...(retestBest ? { retest_best: true, retest_best_why: String(doc.retest_best_why ?? doc.note ?? '').trim() } : {}), problems }, null, 1) + '\n');
+    out({ slate: id, group: g, accepted: setups.length, mediums, fulls, cancel, ...(retestBest ? { retest_best: `${inc.id}'s full (now ${inc.full_batch}) is re-run first; its new fights become the best's full` } : {}), problems });
 };
 
 // ---------------- worktrees: smoke, submit, merge ----------------

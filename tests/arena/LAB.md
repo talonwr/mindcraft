@@ -45,6 +45,12 @@ Red stays above them: hires, fixes the infrastructure the lab manager reports, a
 - The path: screen pass -> `waiting` -> medium (the best passers first, at most 4 at once) -> pass (paired mean > 0,
   weighted > 0, 95% CI lower bound > -0.04) -> `waiting-full` -> full (the best medium first, at most 2 at once).
   A slate's `mediums: [ids]` sends screened setups to a medium; `fulls: [ids]` sends them straight to a full run.
+- **Re-running the best's full** (2026-12-26): a slate with `"retest_best": true` (alone or with setups) runs the group's
+  best's settings over the full again (all its trials x 3, mbp-boss, a new batch `how: retest-best` that reuses no old
+  fight), ahead of every other full. When it is done its fights become the best's full (`full_batch`; the old one in
+  `full_was`, the drift in the batch's `rerun` and a `best-full-rerun` event); fulls of the group that finish meanwhile
+  wait and are judged against the new fights. One at a time per group. For a best whose full is older than a harness or
+  arena fix (e.g. the reference's from 2026-12-22).
 - A setup becomes its group's new best only by the existing rule, in code: full run vs the group's best, machine-matched,
   95% CI above 0, over the group's trials.
 

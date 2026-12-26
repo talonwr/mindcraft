@@ -769,6 +769,21 @@ function evaluate(b, stage) {
         ledger({ event: 'medium', batch: b, group: g, parent: B.parent, vs, diff: B.diff, ...r, pass });
         event({ event: 'medium-done', group: g, batch: b, vs, n: r.n, mean: r.mean, ci: r.ci, wmean: r.wmean, pass, by: B.how, slate: B.slate ?? null });
         log(`${b}${tag} medium vs ${vs}: mean ${r.mean} CI [${r.ci.join(', ')}], weighted ${r.wmean} (n ${r.n}) -> ${pass ? 'PASS: waits for a full' : 'rejected'}`);
+    } else if (B.retest_best) {
+        // (2026-12-26) a re-run of the group's best's full: its fights become the best's full (what every later full
+        // is judged against); the old full stays on disk. B.rerun: the new fights vs the old ones (drift), never B.full.
+        const r = paired(b, inc.full_batch, seeds), applies = inc.id === B.retest_best;
+        B.full_done = now(); B.rerun = { ...r, vs: inc.full_batch, fights: have, applied: applies };
+        if (applies) {
+            const old = inc.full_batch;
+            inc.full_batch = b; inc.full_was = [...(inc.full_was ?? []), old];
+            if (S.batches[inc.id]) S.batches[inc.id].best_full = b; // a revert to it later uses this full
+            B.status = 'best-full';
+            for (const x of Object.values(S.batches)) if (x.status === 'best-full' && x.id !== b && x.group === g) x.status = 'best-full-old';
+        } else B.status = 'rerun-unused';
+        ledger({ event: 'best-full-rerun', batch: b, group: g, of: B.retest_best, replaced: B.rerun.vs, applied: applies, ...r });
+        event({ event: 'best-full-rerun', group: g, batch: b, of: B.retest_best, vs: B.rerun.vs, n: r.n, mean: r.mean, ci: r.ci, wmean: r.wmean, applied: applies, slate: B.slate ?? null });
+        log(`${b}${tag} re-run of ${B.retest_best}'s full vs ${B.rerun.vs}: mean ${r.mean} CI [${r.ci.join(', ')}], weighted ${r.wmean} (n ${r.n}) -> ${applies ? `now ${g}'s best's full` : `not used (the best is now ${inc.id})`}`);
     } else {
         const r = paired(b, inc.full_batch, seeds);
         const better = r.n >= L.full.length * 0.8 && r.ci[0] > 0 && r.wmean > 0;
@@ -819,7 +834,7 @@ function topUp(openScreeners) {
     for (const g of GROUP_NAMES) {
         const L = GR[g];
         // promote the group's best medium-passers to the full stage, at most --max-fulls queued or running at once (per group)
-        const fulls = inFlight(['full-queued', 'full-running'], g).length;
+        const fulls = inFlight(['full-queued', 'full-running'], g).filter(B => !B.retest_best).length; // (a best's re-run: not a candidate's slot)
         const rank = (B) => B.medium?.wmean ?? B.screen?.wmean ?? B.rank ?? -9;
         const waitingFull = inFlight(['waiting-full'], g).sort((a, b) => rank(b) - rank(a));
         for (const B of waitingFull.slice(0, Math.max(0, argv['max-fulls'] - fulls))) {
@@ -851,12 +866,13 @@ function topUp(openScreeners) {
     }
 }
 function nextChunk(w) {
-    const extras = [], exams = [], per = {}; let baseline = null;
+    const extras = [], exams = [], per = {}, reruns = []; let baseline = null;
     for (const B of Object.values(S.batches)) {
         if (B.exam_of) { if (B.status === 'exam-running' && B.only === w.name) for (const c of B.stages.exam.chunks) if (c.state === 'queued') exams.push([B.id, 'exam', c]); continue; }
         if (B.extra_of) { if (B.status === 'extra-running' && B.only === w.name) for (const [stage, st] of Object.entries(B.stages)) for (const c of st.chunks) if (c.state === 'queued') extras.push([B.id, stage, c]); continue; }
         if (B.baseline) { if (['screen-queued', 'screening'].includes(B.status)) for (const c of B.stages.screen.chunks) if (c.state === 'queued') baseline ??= [B.id, 'screen', c]; continue; }
         const g = B.group; if (!g || !GR[g]) continue;
+        if (B.retest_best) { if (['full-queued', 'full-running'].includes(B.status)) for (const c of B.stages.full.chunks) if (c.state === 'queued') reruns.push([B.id, 'full', c]); continue; }
         const q = per[g] ??= { screens: [], mediums: [], fulls: [] };
         if (['screen-queued', 'screening'].includes(B.status)) for (const c of B.stages.screen.chunks) if (c.state === 'queued') q.screens.push([B.id, 'screen', c]);
         if (['medium-queued', 'medium-running'].includes(B.status)) for (const c of B.stages.medium.chunks) if (c.state === 'queued') q.mediums.push([B.id, 'medium', c]);
@@ -871,6 +887,8 @@ function nextChunk(w) {
     // within the picked group: the fulls worker fulls, then mediums, then screens; the others mediums (worth more than a new screen), screens
     const order = w.prefer === 'full' ? ['fulls', 'mediums', 'screens'] : ['mediums', 'screens', 'fulls'];
     const usable = (k) => k !== 'fulls' || canFull;
+    // (2026-12-26) a re-run of a group's best's full goes ahead of every other full (the group's fulls wait to be judged against it)
+    if (canFull && reruns.length) return reruns[0];
     // the exams (after-fulls) on the fulls worker: once no group has a full chunk waiting
     if (exams.length && argv['exam-order'] === 'after-fulls' && !(canFull && Object.values(per).some(q => q.fulls.length))) return exams[0];
     const gs = Object.keys(per).filter(g => order.some(k => usable(k) && per[g][k].length));
@@ -887,6 +905,9 @@ function nextChunk(w) {
 // (groups) a slate is for ONE group: its setups start from that group's incumbent (or a batch of that group) and are
 // judged only there; mediums, fulls and cancels name batches of that group.
 // mediums: screened setups to the medium stage (any screen result); fulls: to the full run, skipping the medium
+// retest_best: true (2026-12-26): a new batch (how 'retest-best') with the incumbent's settings, reusing nothing, runs the
+// group's full ahead of every other full (nextChunk); the group's candidate fulls wait to be judged until it is done; then
+// it is the incumbent's full_batch (old ones in incumbent.full_was; B.rerun = new vs old; status best-full).
 function takeSlates() {
     const dir = path.join(SLATES, 'pending'); if (!existsSync(dir)) return;
     for (const f of readdirSync(dir).filter(x => x.endsWith('.json')).sort()) {
@@ -915,6 +936,18 @@ function takeSlates() {
                 made.push(bid);
             } catch (e) { problems.push(`setup ${i + 1}: ${e.message}`); }
         }
+        let rerun = null;
+        if (g && sl.retest_best) {
+            const inc = incG(g), open = inFlight(['full-queued', 'full-running'], g).find(B => B.retest_best);
+            if (open) problems.push(`retest_best: ${open.id} already re-runs ${open.retest_best}'s full`);
+            else {
+                rerun = nextId();
+                writeBatch(rerun, inc.settings, inc.id, `loop: re-run of ${inc.id}'s full, group ${g} (${id}): its fights replace the best's full ${inc.full_batch}`, { how: 'retest-best', group: g });
+                S.batches[rerun] = { id: rerun, parent: inc.id, settings: inc.settings, diff: [], diff_text: `re-run of ${inc.id}'s full`, how: 'retest-best', retest_best: inc.id, group: g, slate: id, why: sl.retest_best_why ?? sl.note ?? '', status: 'full-queued', created: now(), stages: {} };
+                startStage(S.batches[rerun], 'full', 'full-queued');
+                ledger({ event: 'full-queued', batch: rerun, group: g, by: 'tester', slate: id, retest_best: inc.id, replaces: inc.full_batch }); log(`${rerun} [${g}]: re-run of ${inc.id}'s full (replaces ${inc.full_batch}; tester, ${id})`);
+            }
+        }
         const mediums = [];
         for (const b of g ? sl.mediums ?? [] : []) {
             const B = S.batches[b];
@@ -942,11 +975,11 @@ function takeSlates() {
                 ledger({ event: 'cancelled', batch: b, group: g, slate: id, was, ...(partial ? { partial: B.cancelled.partial } : {}) });
             } else problems.push(`cancel ${b}: not a batch of ${g} that is queued, waiting, in a medium or in a full run`);
         }
-        S.slates[id] = { at: now(), group: g, note: sl.note ?? '', batches: made, mediums, fulls, problems, done: !made.length };
+        S.slates[id] = { at: now(), group: g, note: sl.note ?? '', batches: made, mediums, fulls, ...(rerun ? { retest_best: rerun } : {}), problems, done: !made.length };
         mkdirSync(path.join(SLATES, 'accepted'), { recursive: true });
         renameSync(file, path.join(SLATES, 'accepted', f));
-        ledger({ event: 'slate', slate: id, group: g, batches: made, mediums, fulls, problems });
-        event({ event: 'slate-accepted', group: g, slate: id, batches: made, mediums, fulls, problems });
+        ledger({ event: 'slate', slate: id, group: g, batches: made, mediums, fulls, ...(rerun ? { retest_best: rerun } : {}), problems });
+        event({ event: 'slate-accepted', group: g, slate: id, batches: made, mediums, fulls, ...(rerun ? { retest_best: rerun } : {}), problems });
         log(`slate ${id}${g ? ` [${g}]` : ''}: ${made.length} setups queued${problems.length ? `, ${problems.length} problems` : ''}`);
         // a slate with no setups (only cancels, mediums or fulls) wakes no one: nothing new was learned
     }
@@ -991,7 +1024,7 @@ function takeRequests() {
         let result = null;
         if (!problems.length) {
             const first = S.incumbent?.id === REF ? S.incumbent : { id: REF, screen_batch: Object.values(S.batches).find(B => B.baseline)?.id, full_batch: REF, settings: refDoc.settings };
-            const to = rq.to === REF ? { id: REF, screen_batch: first.screen_batch, full_batch: first.full_batch, settings: first.settings } : { id: T.id, screen_batch: T.id, full_batch: T.id, settings: T.settings };
+            const to = rq.to === REF ? { id: REF, screen_batch: first.screen_batch, full_batch: first.full_batch, settings: first.settings } : { id: T.id, screen_batch: T.id, full_batch: T.best_full ?? T.id, settings: T.settings };
             S.groups[g].incumbent = { ...JSON.parse(JSON.stringify(to)), since: now(), was: old.id, revert: { reason: rq.reason, by: rq.by ?? null, request: id } };
             ledger({ event: 'incumbent', group: g, batch: to.id, was: old.id, reason: 'revert', why: rq.reason, by: rq.by ?? null, request: id });
             event({ event: 'incumbent', group: g, batch: to.id, was: old.id, reason: 'revert', why: rq.reason });
@@ -1319,7 +1352,7 @@ while (!stopping) {
             if (B.baseline) { if (B.status === 'screening' && stageComplete(B.id, 'screen')) evaluate(B.id, 'screen'); continue; }
             if (B.status === 'screening' && baselineReady && !incPending('screen', B.workers, g) && stageComplete(B.id, 'screen')) evaluate(B.id, 'screen');
             if (B.status === 'medium-running' && baselineReady && !incPending('medium', B.workers, g) && stageComplete(B.id, 'medium')) evaluate(B.id, 'medium');
-            if (B.status === 'full-running' && !incPending('full', null, g) && stageComplete(B.id, 'full')) evaluate(B.id, 'full');
+            if (B.status === 'full-running' && !incPending('full', null, g) && (B.retest_best || !inFlight(['full-queued', 'full-running'], g).some(x => x.retest_best)) && stageComplete(B.id, 'full')) evaluate(B.id, 'full'); // a candidate's full waits for a re-run of the best's full
         }
         examsDone();
         // progress: fights merged over all batches the loop has run
