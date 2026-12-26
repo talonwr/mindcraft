@@ -2,23 +2,24 @@
 // sweep into the companion or an iron golem.
 //
 // v1 is today's swing: bot.attack(target) at every call site (skills.js, combat.js, reflexes.js, pieces). With a sword
-// a full-strength blow on the ground, neither a sprint hit nor a crit, is a sweep: the server also hurts every living
-// thing in the target's box grown 1 block sideways and 0.25 up/down within 3 blocks of RED - the companion and
-// golems too. One such tick scores the fight 0. The reference shows it: in the melee groups no fight with bare hands
-// (tier none) ever hit the companion or a golem, but with a sword (wood..netherite) about 5% of companion fights hit
-// the companion and ~2.5% of all fights a golem (melee-heavy reference: 111 + 73 of 2,700 fights scored 0 that way;
-// melee-heavy-bow 175 + 135).
+// a full-strength blow while standing on the ground (and not a crit) is a sweep: the server also hurts every living
+// thing in the target's box grown 1 block sideways and 0.25 up/down within 3 blocks of RED - the companion and golems
+// too. One such tick scores the fight 0. The reference shows it: in the melee groups no fight with bare hands (tier
+// none) ever hit the companion or a golem, but with a sword (wood..netherite) about 5% of companion fights hit the
+// companion and ~2.5% of all fights a golem (melee-heavy reference: 111 + 73 of 2,700 fights scored 0 that way;
+// melee-heavy-bow 175 + 135). Since 1.21 a sprint hit no longer rules the sweep out (NeoForge SweepAttackEvent lists
+// the vanilla rules: full strength, no crit, on the ground, slow, a sword), and smokes with sprint hits still hit the
+// companion; only a blow from the air is sure not to sweep.
 //
-// v2 wraps bot.attack once (install): when RED holds a sword and a friend
-// (another player not in spectator, an iron/snow golem, a villager) is in or near the sweep box, the blow is sent as a
-// sprint hit: start_sprinting goes out right before the attack packet (the server sets its knockback flag, which rules
-// the sweep out), and stop_sprinting after it unless RED was sprinting anyway. The packet is written even when
-// mineflayer thinks RED sprints already, since the server drops sprinting after every sprint hit. The blow itself is
-// the same (full damage, a little more knockback); only the sweep is gone. With no friend near nothing changes.
+// v2 wraps bot.attack once (install): when RED holds a sword and a friend (another player not in spectator, an
+// iron/snow golem, a villager) is in or near the sweep box, a blow from the ground is not sent; RED jumps instead and
+// the blow goes out from the air (a crit when falling: 1.5x) a few ticks later, if the target is still in reach and
+// the friend still near it (else as a plain blow if the friend has left; given up after ~0.7 s). A blow already in
+// the air goes out at once. With no friend near nothing changes.
 import { opt } from '../index.js';
 
 const FRIENDS = new Set(['iron_golem', 'snow_golem', 'villager']);
-const margin = () => Number(opt('tactics.swing_safety.margin') ?? 1.2);
+const margin = () => Number(opt('tactics.swing_safety.margin') ?? 1.0);
 let logged = 0;
 const note = (msg) => { if (logged++ < 40) console.log(`(lab) swing-safety: ${msg}`); };
 
@@ -53,13 +54,9 @@ export function friendInSweep(bot, target) {
 
 const sweeps = (bot) => /_sword$/.test(bot.heldItem?.name ?? '');
 
-function sprintPacket(bot, on) {
-    bot._client.write('entity_action', {
-        entityId: bot.entity.id,
-        actionId: bot.supportFeature('entityActionUsesStringMapper') ? (on ? 'start_sprinting' : 'stop_sprinting') : (on ? 3 : 4),
-        jumpBoost: 0,
-    });
-}
+const REACH = 3.6;
+const inReach = (bot, t) => t?.isValid !== false && bot.entities[t?.id] === t
+    && bot.entity.position.offset(0, 1.62, 0).distanceTo(t.position.offset(0, (t.height ?? 1.8) / 2, 0)) <= REACH;
 
 /** Once per bot: the guarded swing (only with tactics.swing_safety.version v2). The pieces install right after
  *  initBot, before mineflayer's plugins have put bot.attack on the bot: then it is wrapped at spawn. */
@@ -74,15 +71,32 @@ function wrap(bot) {
     if (bot._swingSafety || typeof attack !== 'function') { if (!bot._swingSafety) note('no bot.attack to guard'); return; }
     bot._swingSafety = true;
     console.log(`(lab) swing-safety: on (margin ${margin()})`);
+    let air = 0;          // physics ticks since RED left the ground (the server has heard onGround=false from the 2nd)
+    let pending = null;   // {target, rest, ticks}: the blow waiting for RED to be in the air
+    const aloft = () => !bot.entity.onGround && air >= 2;
+    bot.on('physicsTick', () => {
+        air = bot.entity?.onGround ? 0 : air + 1;
+        if (!pending) return;
+        const p = pending;
+        p.ticks++;
+        if (p.ticks === 3) bot.setControlState('jump', false); // one jump
+        if (!inReach(bot, p.target)) { pending = null; note(`blow dropped: ${p.target?.name} out of reach`); return; }
+        let friend = null;
+        try { friend = sweeps(bot) ? friendInSweep(bot, p.target) : null; } catch (err) { friend = null; }
+        if (!friend || (aloft() && (bot.entity.velocity.y < 0 || air >= 4))) {
+            pending = null;
+            try { attack.call(bot, p.target, ...p.rest); } catch (err) { /* gone */ }
+            return;
+        }
+        if (p.ticks > 14) { pending = null; bot.setControlState('jump', false); note(`blow dropped: no jump (${friend.username ?? friend.name} by ${p.target?.name})`); }
+    });
     bot.attack = function (target, ...rest) {
         let friend = null;
-        // on the ground or not: the client's onGround may be a tick off the server's
         try { friend = sweeps(bot) ? friendInSweep(bot, target) : null; } catch (err) { friend = null; }
-        if (!friend) return attack.call(bot, target, ...rest);
-        const was = !!bot.controlState?.sprint;
-        try { sprintPacket(bot, true); } catch (err) { /* not connected: the plain blow */ }
-        note(`sprint hit on ${target?.name} (${friend.username ?? friend.name} by it)`);
-        try { return attack.call(bot, target, ...rest); }
-        finally { if (!was) try { sprintPacket(bot, false); } catch (err) { /* gone */ } }
+        if (!friend || aloft()) return attack.call(bot, target, ...rest);
+        if (pending) return; // one blow waits at a time
+        pending = { target, rest, ticks: 0 };
+        bot.setControlState('jump', true);
+        note(`blow from the air on ${target?.name} (${friend.username ?? friend.name} by it)`);
     };
 }

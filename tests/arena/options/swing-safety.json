@@ -1,9 +1,29 @@
 {
  "piece": "swing-safety",
  "by": "designer",
- "why": "A sword blow on the ground at full strength sweeps: it also hurts the companion or a golem beside the target, and either scores the fight 0. Reference, melee scenarios: bare hands (tier none) never hit the companion or a golem in 714 companion fights; with a sword ~5% of companion fights hit the companion and ~2.5% of fights a golem (melee-heavy reference 111 + 73 of 2,700 fights zeroed, melee-heavy-bow 175 + 135, melee-light-noblocks best 39 + 46 of 1,512). v2 sends such a blow as a sprint hit (no sweep) when a friend is near the sweep box; otherwise the swing is as before.",
+ "why": "A sword blow from the ground at full strength sweeps: it also hurts the companion or a golem beside the target, and either scores the fight 0. Reference, melee scenarios: bare hands (tier none) never hit the companion or a golem; with a sword ~5% of companion fights hit the companion and ~2.5% of fights a golem (melee-heavy reference 111 + 73 of 2,700 fights zeroed, melee-heavy-bow 175 + 135, melee-light-noblocks best 39 + 46 of 1,512). v2: with a friend near the sweep box the blow goes out from the air (a jump; a crit when falling), which never sweeps; otherwise the swing is as before.",
  "options": [
-  { "path": "tactics.swing_safety.version", "schema": { "type": "string", "enum": ["v1", "v2"] }, "default": "v1", "description": "Melee swing: v1 = as today (a sword blow may sweep into the companion / a golem); v2 = with a friend near the target's sweep box the blow is sent as a sprint hit, which never sweeps." },
-  { "path": "tactics.swing_safety.margin", "schema": { "type": "number", "minimum": 0, "maximum": 2.5 }, "default": 1.2, "description": "v2 only: blocks added around the server's sweep box for stale positions (time scale 10: mobs move a block+ between ticks seen); larger = more sprint hits." }
+  {
+   "path": "tactics.swing_safety.version",
+   "schema": {
+    "type": "string",
+    "enum": [
+     "v1",
+     "v2"
+    ]
+   },
+   "default": "v1",
+   "description": "Melee swing: v1 = as today (a sword blow may sweep into the companion / a golem); v2 = with a friend near the target's sweep box, RED jumps and strikes from the air (no sweep)."
+  },
+  {
+   "path": "tactics.swing_safety.margin",
+   "schema": {
+    "type": "number",
+    "minimum": 0,
+    "maximum": 2.5
+   },
+   "default": 1.0,
+   "description": "v2 only: blocks added around the server's sweep box for stale positions (time scale 10: mobs move a block+ between ticks seen); larger = more blows from the air."
+  }
  ]
 }
