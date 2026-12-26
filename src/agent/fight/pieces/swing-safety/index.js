@@ -67,6 +67,7 @@ export function install(bot) {
     const attack = bot.attack;
     if (typeof attack !== 'function') return;
     bot._swingSafety = true;
+    console.log(`(lab) swing-safety: on (margin ${margin()})`);
     bot.attack = function (target, ...rest) {
         let friend = null;
         try { friend = sweeps(bot) && bot.entity?.onGround ? friendInSweep(bot, target) : null; } catch (err) { friend = null; }
