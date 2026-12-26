@@ -320,13 +320,16 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
     }
     if (scenario.golem) { const g = settle(terrain, [3, 1], taken); await run(`summon iron_golem ${CX + g.at[0] + 0.5} ${Y + g.dy} ${CZ + g.at[1] + 0.5} {Tags:["${OWN}","arena_slot","arena_golem"],PlayerCreated:1b,PersistenceRequired:1b}`); }
     const total = mobs.length;
-    const summoned = await count(`@e[tag=arena_mob,${box}]`);
+    // (2026-12-26) the fight's clock starts once the mobs are in the world: up to 10 s (real) for every one to show up,
+    // so the first polls never read "0 left" before they have loaded (ghast: 17.6% of fights invalid at 2-5 s)
+    let summoned = await count(`@e[tag=arena_mob,${box}]`);
+    for (const w0 = realNow(); (summoned ?? 0) < total && realNow() - w0 < 10000;) { await sleep(250); summoned = await count(`@e[tag=arena_mob,${box}]`); }
     observer.begin();
     const t0 = Date.now();
     const fight_start_ms = recorder?.now();
     const tl_from = TIMELINE_RAW ? rawSize() : 0, age0 = TIMELINE_RAW ? ageNow() : null;
 
-    let outcome = 'timeout', health = 20, min_health = 20, left = total, deaths = 0, kills = 0;
+    let outcome = 'timeout', health = 20, min_health = 20, left = total, deaths = 0, kills = 0, early_zero = null, invalid_why = null;
     while (true) {
         await sleep(250);
         const elapsed = (Date.now() - t0) / 1000;
@@ -348,9 +351,14 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
             // cleared only with the kills to show for it, or the mobs seen going one by one: never all at once
             // in the first seconds with nothing killed (the old horde20 bug)
             kills = await score('ar_kills');
-            if (kills > 0 || elapsed > 5) { outcome = 'cleared'; break; }
-            outcome = 'invalid'; break;
+            if (kills > 0 || (elapsed > 5 && early_zero === null)) { outcome = 'cleared'; break; }
+            // (2026-12-26) a 0 in the first seconds with nothing killed is read again for 1 s (real) before the fight
+            // is called invalid: mobs still loading come back (the fight goes on), a kill's score arriving late counts
+            early_zero ??= realNow();
+            if (realNow() - early_zero >= 1000) { outcome = 'invalid'; invalid_why = 'cleared_early'; break; }
+            continue;
         }
+        early_zero = null;
         if (elapsed > timeout) break;
         if (!agent.inGame()) { outcome = 'agent_left'; break; }
     }
@@ -385,6 +393,10 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
         hits_taken: watched.hits_taken, hits_taken_by: watched.hits_taken_by, hits_landed: watched.hits_landed,
         at: new Date().toISOString(),
     };
+    // (stuck bot, 2026-12-26) a horde, golem horde or skeleton fight that ran out the clock with no hit landed, no damage
+    // taken and every mob alive was never fought (the bot stuck): invalid, not a score. Not endermen (0 hits is normal there)
+    if (outcome === 'timeout' && /^(horde|golem_horde|skeleton)/.test(scenario_name) && result.hits_landed === 0 && result.damage_taken === 0 && left === total) { result.outcome = 'invalid'; invalid_why = 'stuck'; }
+    if (invalid_why) result.invalid_why = invalid_why;
     if (recorder) {
         clearInterval(cam_timer);
         await recorder.stats(`${outcome === 'died' ? 'RED DIED' : outcome === 'cleared' ? 'CLEARED' : 'TIME UP'} at ${time}s   health ${result.health_left}/20   kills ${result.kills}/${total}   damage taken ${result.damage_taken}`);
@@ -422,7 +434,8 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
             death_cause: result.outcome === 'died' ? normalizeCause(result.death_cause, R) : null, turn_angle_mean: result.mean_turn_deg,
             companion_survived: comp ? comp.survived : null, companion_health_left: comp?.health_left ?? null, companion_damage_taken: comp?.damage_taken ?? null,
             companion_hits_taken_by: comp?.hits_taken_by ?? null, red_hits_on_companion: comp ? comp.red_hits : null, companion_death_cause: comp?.death_cause ?? null,
-            time_scale: TIME_SCALE, slot: SLOT, summoned: result.summoned, mobs_left: result.mobs_left, swings: result.swings, commit: COMMIT, ...extra };
+            time_scale: TIME_SCALE, slot: SLOT, summoned: result.summoned, mobs_left: result.mobs_left, swings: result.swings, commit: COMMIT,
+            ...(result.invalid_why ? { invalid_why: result.invalid_why } : {}), ...extra };
     }
     return { ...result, ...extra };
 }
@@ -447,7 +460,16 @@ writeFileSync(path.join(out_dir, argv.out ? 'runner.json' : 'meta.json'), JSON.s
 console.log(`${plan.length} runs (${done_runs.length} already in ${out_dir})`);
 try {
     for (const [i, [s, t, repeat, e, p]] of plan.entries()) {
-        const result = await runOne(s, t, repeat, e, p ?? null);
+        let result = await runOne(s, t, repeat, e, p ?? null);
+        // (climb, 2026-12-26) an invalid fight is fought again (same trial and seed, up to 2 more times), so the matching
+        // that pairs it with another batch's fight reaches its target; only the last try is written, with how many went before
+        const whys = [];
+        for (let k = 1; p && k <= 2 && result.outcome === 'invalid'; k++) {
+            whys.push(result.invalid_why ?? 'invalid');
+            console.log(`  ${s} ${e} ${t} #${repeat}: invalid (${whys.at(-1)}), again (${k}/2)`);
+            result = await runOne(s, t, repeat, e, p);
+        }
+        if (whys.length) Object.assign(result, { invalid_retries: whys.length, invalid_retry_why: whys });
         results.push(result);
         appendFileSync(runs_file, JSON.stringify(result) + '\n');
         console.log(`[${i + 1}/${plan.length}] ${s} ${e} ${t} #${repeat}: ${result.outcome} health ${result.health_left} kills ${result.kills}/${result.mobs} ` +
