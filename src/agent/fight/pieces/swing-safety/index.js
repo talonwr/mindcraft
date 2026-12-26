@@ -13,7 +13,7 @@
 //
 // v2 wraps bot.attack once (install): when RED holds a sword and a friend (another player not in spectator, an
 // iron/snow golem, a villager) is in or near the sweep box, a blow from the ground is not sent; RED jumps instead and
-// the blow goes out from the air (a crit when falling: 1.5x) a few ticks later, if the target is still in reach and
+// the blow goes out from the air (a crit too when falling and not sprinting) a few ticks later, if the target is still in reach and
 // the friend still near it (else as a plain blow if the friend has left; given up after ~0.7 s). A blow already in
 // the air goes out at once. With no friend near nothing changes.
 import { opt } from '../index.js';
@@ -27,7 +27,7 @@ function isFriend(bot, e) {
     if (!e || e === bot.entity || !e.position || e.isValid === false) return false;
     if (e.type === 'player') {
         const p = e.username ? bot.players?.[e.username] : null;
-        return p?.gamemode !== 3; // the arena camera is a spectator: a sweep never touches it
+        return !!p && p.gamemode !== 3; // the arena camera is a spectator: a sweep never touches it (unknown: not counted)
     }
     return FRIENDS.has(e.name);
 }
@@ -74,21 +74,23 @@ function wrap(bot) {
     let air = 0;          // physics ticks since RED left the ground (the server has heard onGround=false from the 2nd)
     let pending = null;   // {target, rest, ticks}: the blow waiting for RED to be in the air
     const aloft = () => !bot.entity.onGround && air >= 2;
+    /** Every way out of a waiting blow lets go of the jump key it pressed. */
+    const clear = () => { pending = null; bot.setControlState('jump', false); };
     bot.on('physicsTick', () => {
         air = bot.entity?.onGround ? 0 : air + 1;
         if (!pending) return;
         const p = pending;
         p.ticks++;
         if (p.ticks === 3) bot.setControlState('jump', false); // one jump
-        if (!inReach(bot, p.target)) { pending = null; note(`blow dropped: ${p.target?.name} out of reach`); return; }
+        if (!inReach(bot, p.target)) { clear(); note(`blow dropped: ${p.target?.name} out of reach`); return; }
         let friend = null;
         try { friend = sweeps(bot) ? friendInSweep(bot, p.target) : null; } catch (err) { friend = null; }
         if (!friend || (aloft() && (bot.entity.velocity.y < 0 || air >= 4))) {
-            pending = null;
+            clear();
             try { attack.call(bot, p.target, ...p.rest); } catch (err) { /* gone */ }
             return;
         }
-        if (p.ticks > 14) { pending = null; bot.setControlState('jump', false); note(`blow dropped: no jump (${friend.username ?? friend.name} by ${p.target?.name})`); }
+        if (p.ticks > 14) { clear(); note(`blow dropped: no jump (${friend.username ?? friend.name} by ${p.target?.name})`); }
     });
     bot.attack = function (target, ...rest) {
         let friend = null;
