@@ -18,7 +18,7 @@
 import { opt } from '../index.js';
 
 const FRIENDS = new Set(['iron_golem', 'snow_golem', 'villager']);
-const margin = () => Number(opt('tactics.swing_safety.margin') ?? 0.6);
+const margin = () => Number(opt('tactics.swing_safety.margin') ?? 1.2);
 let logged = 0;
 const note = (msg) => { if (logged++ < 40) console.log(`(lab) swing-safety: ${msg}`); };
 
