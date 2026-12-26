@@ -207,9 +207,6 @@ async function reap(bot, opt) {
                 await runTo(bot, home, HOME_MS, async () => flat(bot.entity.position, home) < 0.8);
                 continue;
             }
-            // fewer than three see RED and none is weak in reach: the corner's job is done (as skills.shieldCorner)
-            const seeing = skills.archersSeeing(bot, 32);
-            if (seeing.length < 3) return 'done';
             // nothing to do: shield up, turned to the middle of those that see RED; eat when hurt and nothing is near
             const now = Date.now();
             if (!foes(bot, 5).length && now - last_eat > 4000 && skills.shouldEatToHeal(bot)) {
@@ -219,6 +216,7 @@ async function reap(bot, opt) {
                 last_eat = Date.now();
                 continue;
             }
+            const seeing = skills.archersSeeing(bot, 32);
             if (seeing.length) {
                 let x = 0, y = 0, z = 0;
                 for (const e of seeing) { x += e.position.x; y += e.position.y + 1.5; z += e.position.z; }
