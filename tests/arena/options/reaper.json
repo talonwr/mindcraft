@@ -1,0 +1,14 @@
+{
+ "piece": "reaper",
+ "by": "tactician",
+ "why": "skeleton_ring is the worst scenario (archers reference 0.20; noblocks 0.10-0.18, 1.6 kills of 20). A replay: RED runs to the corner and shields, the skeletons kill 15 of each other (no kill credit for RED), weakened ones (0-7 hp) stand 4-10 blocks off all fight, and the last 3 (1-5 hp) shoot him dead in the corner while he waits. Mob health is visible (metadata 9): step out and finish the weak ones (his kills), hunt the last few.",
+ "options": [
+  { "path": "tactics.reaper.on", "schema": { "type": "boolean" }, "default": false, "description": "Reaper: in a ring of archers, after the corner run RED steps out to finish weakened ones (one blow from dead) and hunts the last few, instead of only shielding." },
+  { "path": "tactics.reaper.finish_blows", "schema": { "type": "number", "minimum": 0.5, "maximum": 4 }, "default": 1, "description": "Reaper: a foe with at most this many blows of RED's weapon of health left is worth a step out (1 = one blow kills it)." },
+  { "path": "tactics.reaper.sortie_range", "schema": { "type": "number", "minimum": 2, "maximum": 16 }, "default": 8, "description": "Reaper: farthest (blocks from his corner) RED steps out for a weakened foe before coming back." },
+  { "path": "tactics.reaper.hunt_below", "schema": { "type": "integer", "minimum": 0, "maximum": 10 }, "default": 3, "description": "Reaper: with this many archers of the ring left or fewer, RED leaves the corner and kills them one by one (0 = never)." },
+  { "path": "tactics.reaper.min_health", "schema": { "type": "number", "minimum": 0, "maximum": 20 }, "default": 4, "description": "Reaper: no step out below this health (the hunt of the last few goes on regardless)." },
+  { "path": "tactics.reaper.no_shield", "schema": { "type": "boolean" }, "default": false, "description": "Reaper: also answer a ring without a shield (wood, stone, no gear: the corner still puts them all on one side, shooting each other)." },
+  { "path": "tactics.reaper.with_blocks", "schema": { "type": "boolean" }, "default": false, "description": "Reaper: also answer a ring when RED has blocks to wall in with (the core code walls in then)." }
+ ]
+}
