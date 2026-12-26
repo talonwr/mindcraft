@@ -21,7 +21,7 @@
 // history, results and options never include it (examJob(), hideExam()).
 
 import { spawnSync, execFileSync } from 'child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, renameSync, readdirSync, statSync, unlinkSync, openSync, readSync, closeSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, renameSync, readdirSync, statSync, unlinkSync, openSync, readSync, writeSync, closeSync } from 'fs';
 import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
@@ -59,10 +59,35 @@ const need = (k) => (argv[k] === undefined || argv[k] === true) ? fail(`--${k} i
 const now = () => new Date().toISOString();
 const readJSON = (f, dflt) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return dflt; } };
 const readLines = (f) => existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean) : [];
-const writeAtomic = (f, s) => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f + '.tmp', s); renameSync(f + '.tmp', f); };
+const writeAtomic = (f, s) => { mkdirSync(path.dirname(f), { recursive: true }); const t = `${f}.tmp.${process.pid}`; writeFileSync(t, s); renameSync(t, f); };
 const STATE = () => { const s = readJSON(STATE_FILE, null); if (!s) fail(`no loop state at ${STATE_FILE}`); return s; };
 const LAB = () => ({ wakes: {}, pieces: {}, smokes: {}, slates: { next: 1 }, ...readJSON(LAB_FILE, {}) });
 const saveLab = (L) => writeAtomic(LAB_FILE, JSON.stringify(L, null, 1) + '\n');
+// lab.json has several writers at once (a smoke runs for minutes while the other agent submits, merges or is rejected;
+// 2026-12-26 a smoke that read lab.json before reaper's merge wrote it back after, and reaper showed "submitted" again).
+// So no command saves a copy it read earlier: every change is updateLab(fn), a read-modify-write of a fresh read under
+// a lock file (lab.json.lock, held for milliseconds; one older than 60 s or whose process is gone is taken over).
+const LAB_LOCK = LAB_FILE + '.lock';
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function withLabLock(fn) {
+    mkdirSync(LOOP, { recursive: true });
+    const t0 = Date.now();
+    while (true) {
+        try { const fd = openSync(LAB_LOCK, 'wx'); writeSync(fd, `${process.pid} ${now()}\n`); closeSync(fd); break; }
+        catch (e) {
+            if (e.code !== 'EEXIST') throw e;
+            try {
+                const pid = Number(readFileSync(LAB_LOCK, 'utf8').split(' ')[0]), age = Date.now() - statSync(LAB_LOCK).mtimeMs;
+                let alive = true; try { process.kill(pid, 0); } catch (k) { alive = k.code === 'EPERM'; }
+                if (!alive || age > 60000) { unlinkSync(LAB_LOCK); continue; }
+            } catch {} // (released meanwhile)
+            if (Date.now() - t0 > 30000) fail(`lab.json stayed locked for 30 s (${LAB_LOCK})`);
+            sleepSync(25);
+        }
+    }
+    try { return fn(); } finally { try { unlinkSync(LAB_LOCK); } catch {} }
+}
+const updateLab = (fn) => withLabLock(() => { const L = LAB(); const r = fn(L); saveLab(L); return r; });
 const event = (o) => { mkdirSync(LOOP, { recursive: true }); appendFileSync(EVENTS, JSON.stringify({ at: now(), ...o }) + '\n'); };
 const WORKERS = () => readJSON(path.join(here, 'workers.json'), { workers: [] });
 const logTime = (l) => { const t = Date.parse(String(l ?? '').slice(0, 20).replace(',', '')); return Number.isFinite(t) ? t : null; }; // the loop's log: "12/22/2026, 10:50:22 ..." (Phoenix, this Mac's zone)
@@ -379,10 +404,9 @@ C['start-test'] = () => {
     mkdirSync(path.join(SLATES, 'pending'), { recursive: true });
     const used = [...['pending', 'accepted', 'done', 'rejected', ''].flatMap(d => existsSync(path.join(SLATES, d)) ? readdirSync(path.join(SLATES, d)) : []), ...Object.keys(S.slates ?? {}).map(k => `${k}.json`)]
         .map(n => Number((/^slate-(\d+)\.json$/.exec(n) ?? [])[1] ?? 0));
-    const num = Math.max(L.slates.next ?? 1, ...used.map(x => x + 1));
+    const num = updateLab((L2) => { const n = Math.max(L2.slates.next ?? 1, ...used.map(x => x + 1)); L2.slates.next = n + 1; return n; });
     const id = `slate-${String(num).padStart(4, '0')}`;
     writeAtomic(path.join(SLATES, 'pending', `${id}.json`), JSON.stringify({ slate: id, group: g, created: now(), by: 'tester', note: doc.note ?? '', setups, mediums, fulls, cancel, problems }, null, 1) + '\n');
-    L.slates.next = num + 1; saveLab(L);
     out({ slate: id, group: g, accepted: setups.length, mediums, fulls, cancel, problems });
 };
 
@@ -492,7 +516,7 @@ C.smoke = async () => {
     };
     res.ok = !startErr && !timedOut && res.fights >= ids.length && res.crashes === 0 && res.runner_errors === 0 && res.golem_hits === 0 && res.companion_hits === 0;
     const pid = gitTry(wt, 'diff', base, 'HEAD').out ? spawnSync('git', ['patch-id', '--stable'], { input: gitIn(wt, 'diff', base, 'HEAD'), encoding: 'utf8' }).stdout.split(' ')[0] : null;
-    L.smokes[commit] = { commit, ok: res.ok, at: now(), batch: id, fights: res.fights, patch_id: pid, worktree: wt }; saveLab(L);
+    updateLab((L2) => { L2.smokes[commit] = { commit, ok: res.ok, at: now(), batch: id, fights: res.fights, patch_id: pid, worktree: wt }; });
     out(res);
 };
 
@@ -561,7 +585,7 @@ C.submit = () => {
     const L = LAB();
     if (c.piece && L.pieces[c.piece] && ['merged'].includes(L.pieces[c.piece].status)) c.problems.push(`${c.piece}: already merged`);
     const ok = !c.problems.length;
-    if (ok) { L.pieces[c.piece] = { piece: c.piece, agent, status: 'submitted', commit, branch, worktree: wt, summary, options: c.options, submitted: now() }; saveLab(L); }
+    if (ok) updateLab((L2) => { L2.pieces[c.piece] = { piece: c.piece, agent, status: 'submitted', commit, branch, worktree: wt, summary, options: c.options, submitted: now() }; });
     out({ ok, problems: c.problems, notes: c.notes, piece: c.piece, agent, commit, base: c.base, files: c.files.map(f => `${f.status} ${f.file}`), registration_changes: c.registration,
         diff_stat: c.diff_stat, diff: c.diff.length > 60000 ? c.diff.slice(0, 60000) + '\n... (diff cut at 60000 characters)' : c.diff, options: c.options, recorded: ok ? 'submitted' : null });
 };
@@ -582,8 +606,7 @@ C.merge = () => {
     if (dry) return out({ ok: true, merged: false, dry: true, piece: p.piece, commit, would_push: `${commit.slice(0, 7)} -> origin ${BASE_BRANCH}`, notes: c.notes });
     const push = gitTry(wt, 'push', 'origin', `HEAD:refs/heads/${BASE_BRANCH}`);
     if (!push.ok) fail(`push to origin ${BASE_BRANCH} failed: ${push.err.slice(0, 300)}`);
-    L.pieces[p.piece] = { ...p, status: 'merged', merged: now(), commit };
-    saveLab(L);
+    updateLab((L2) => { L2.pieces[p.piece] = { ...(L2.pieces[p.piece] ?? p), status: 'merged', merged: now(), commit }; });
     event({ event: 'piece-merged', piece: p.piece, agent, options: c.options, commit });
     out({ ok: true, merged: true, piece: p.piece, commit, options: c.options, notes: c.notes });
 };
@@ -592,7 +615,7 @@ C.reject = () => {
     const agent = need('agent'), reason = need('reason'), L = LAB();
     const p = Object.values(L.pieces).find(x => x.agent === agent && x.status === 'submitted');
     if (!p) fail(`${agent} has no submitted piece`);
-    L.pieces[p.piece] = { ...p, status: 'rejected', rejected: now(), reason }; saveLab(L);
+    updateLab((L2) => { L2.pieces[p.piece] = { ...(L2.pieces[p.piece] ?? p), status: 'rejected', rejected: now(), reason }; });
     event({ event: 'piece-rejected', piece: p.piece, agent, reason });
     out({ ok: true, piece: p.piece, status: 'rejected' });
 };
@@ -600,7 +623,7 @@ C.reject = () => {
 C.decline = () => {
     const agent = need('agent'), reason = need('reason');
     if (!IDEAS.includes(agent)) fail('--agent: tactician or designer');
-    const L = LAB(); (L.declines ??= []).push({ agent, reason, at: now() }); saveLab(L);
+    updateLab((L) => { (L.declines ??= []).push({ agent, reason, at: now() }); });
     event({ event: 'piece-declined', agent, reason });
     out({ ok: true, agent, declined: reason });
 };
@@ -740,12 +763,12 @@ C['wake-plan'] = () => {
 C['mark-woken'] = () => {
     const agent = need('agent');
     if (!AGENTS.includes(agent)) fail(`--agent: ${AGENTS.join(', ')}`);
-    const L = LAB(), ev = readLines(EVENTS);
+    const ev = readLines(EVENTS);
     const want = agent === 'tester' ? ['slate-done', 'full-done'] : agent === 'lab-manager' ? ['full-done', 'exam-done'] : ['slate-done'];
     const e = [...ev].reverse().find(x => want.includes(x.event));
-    L.wakes[agent] = { at: now(), event: e ? { event: e.event, at: e.at, slate: e.slate, batch: e.batch } : null };
-    saveLab(L);
-    out({ ok: true, agent, woken: L.wakes[agent] });
+    const woken = { at: now(), event: e ? { event: e.event, at: e.at, slate: e.slate, batch: e.batch } : null };
+    updateLab((L) => { L.wakes[agent] = woken; });
+    out({ ok: true, agent, woken });
 };
 
 C.events = () => {
