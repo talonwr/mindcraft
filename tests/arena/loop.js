@@ -577,39 +577,49 @@ function paired(candBatch, incBatch, seeds, lines = linesOf) {
 // there. The incumbent's screen is run on every worker, so a candidate's screen fight on any machine has its match.
 const FULL_W = CFG.workers.filter(w => w.fulls && !w.disabled).map(w => w.name);
 const fullOK = (w) => !FULL_W.length || FULL_W.includes(w.name);
-function makeExtra(owner, stage, wn, ids, g = null) {
+function makeExtra(owner, stage, wn, ids, g = null, retry = false) {
     const O = S.batches[owner]; O.extras ??= [];
     const xid = `${owner}-x${O.extras.length + 1}`;
     writeBatch(xid, O.settings, owner, `extra: ${owner}'s settings, its ${stage} fights${g ? ` for group ${g}` : ''} on ${wn} (machine-matched comparisons)`, { how: 'extra', extra_of: owner, only: wn, ...(g ? { group: g } : {}) });
     S.batches[xid] = { id: xid, extra_of: owner, only: wn, xstage: stage, ...(g ? { xgroup: g } : {}), parent: owner, settings: O.settings, diff: [], diff_text: `extra: ${owner} ${stage}${g ? ` (${g})` : ''} on ${wn}`,
-        how: 'extra', status: 'extra-running', created: now(), stages: { [stage]: { chunks: chunksOf(ids, argv[`${stage}-chunk`]) } } };
+        how: 'extra', status: 'extra-running', created: now(), ...(retry ? { retry: true } : {}), stages: { [stage]: { chunks: chunksOf(ids, argv[`${stage}-chunk`]) } } };
     O.extras.push(xid);
-    ledger({ event: 'extra', batch: xid, of: owner, group: g, stage, worker: wn, trials: ids.length });
-    log(`${xid}: ${owner}'s ${stage}${g ? ` for ${g}` : ''} on ${wn} (${ids.length} trials)`);
+    ledger({ event: 'extra', batch: xid, of: owner, group: g, stage, worker: wn, trials: ids.length, ...(retry ? { retry: true } : {}) });
+    log(`${xid}: ${owner}'s ${stage}${g ? ` for ${g}` : ''} on ${wn} (${ids.length} trials${retry ? ', fought before but invalid: again' : ''})`);
 }
 // true when the owner has every expected fight of the stage (group g's trials; null: the overall lists) on each of the
 // workers; else starts extras (at most 2 per stage, group and worker). An owner may serve several groups (the shared
 // first incumbent loop-0000 / reference): its extras carry the group they were made for (xgroup). A running extra of
 // the owner for the same stage and worker (any group, or one from before the groups) is waited for first, so the
 // same trials are not queued twice.
+// (2026-12-26) screen and medium: a fight of the owner's that came out invalid (or agent_left: no score) counts as
+// missing too, so the candidates' fights it would pair with are not lost (quick tests failed on n < 40 when the
+// reference's matching fights were invalid); those retries are extras of their own (retry: true), at most 2 more.
+const RETRY_STAGES = new Set(['screen', 'medium']);
+const scored = (l) => l.outcome !== 'invalid' && l.outcome !== 'agent_left';
 function covered(owner, stage, workers, g = null) {
     const O = S.batches[owner]; if (!O?.settings) return true;
     O.gaveup ??= {};
     let ok = true; const lines = linesOf(owner), exp = expectedKeys(stage, g);
+    const idOf = (k) => k.split('|').slice(0, 5).join('|');
     for (const wn of workers) {
         const gk = `${stage}|${g ? `${g}|` : ''}${wn}`;
-        if (O.gaveup[gk]) continue;
         const any = (O.extras ?? []).map(x => S.batches[x]).filter(x => x && x.only === wn && x.xstage === stage);
         const pending = new Set(any.filter(x => x.status === 'extra-running').flatMap(x => x.stages[stage].chunks.filter(c => c.state !== 'done' || !c.merged).flatMap(c => c.ids)));
         const mine = any.filter(x => (x.xgroup ?? null) === g);
-        const have = new Set(lines.filter(l => workerOf(l) === wn).map(lineKey));
-        const miss0 = [...new Set(exp.filter(k => !have.has(k)).map(k => k.split('|').slice(0, 5).join('|')))];
-        const miss = miss0.filter(id => !pending.has(id)); // what a running extra will bring is not queued again
+        const onW = lines.filter(l => workerOf(l) === wn);
+        const fought = new Set(onW.map(lineKey)), have = RETRY_STAGES.has(stage) ? new Set(onW.filter(scored).map(lineKey)) : fought;
+        const gaps = new Set(exp.filter(k => !fought.has(k)).map(idOf)); // never fought there (the extras' first job)
+        const miss0 = [...new Set(exp.filter(k => !have.has(k)).map(idOf))];
+        let miss = miss0.filter(id => !pending.has(id)); // what a running extra will bring is not queued again
         if (miss0.length > miss.length) ok = false;
+        if (O.gaveup[gk]) miss = miss.filter(id => !gaps.has(id)); // gaps given up on before: compared without them
         if (!miss.length) continue;
+        const retry = !miss.some(id => gaps.has(id)), key = retry ? `${gk}|retry` : gk;
+        if (O.gaveup[key]) continue;
         if (mine.some(x => x.status === 'extra-running')) { ok = false; continue; } // this group's own: the rest after it
-        if (mine.length >= 2) { O.gaveup[gk] = true; log(`${owner}: ${miss.length} ${stage} trials${g ? ` of ${g}` : ''} still missing on ${wn} after 2 extras: compared without them`); continue; }
-        makeExtra(owner, stage, wn, miss, g); ok = false;
+        if (mine.filter(x => !!x.retry === retry).length >= 2) { O.gaveup[key] = true; log(`${owner}: ${miss.length} ${stage} trials${g ? ` of ${g}` : ''} still ${retry ? 'invalid' : 'missing'} on ${wn} after 2 ${retry ? 'retries' : 'extras'}: compared without them`); continue; }
+        makeExtra(owner, stage, wn, miss, g, retry); ok = false;
     }
     return ok;
 }
