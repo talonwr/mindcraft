@@ -8,6 +8,7 @@ import { plugin as collectblock } from 'mineflayer-collectblock';
 import { plugin as autoEat } from 'mineflayer-auto-eat';
 import plugin from 'mineflayer-armor-manager';
 import { startTickPhase } from './tick.js';
+import { addUnknownBlocks } from './modded_registry.js';
 const armorManager = plugin;
 let mc_version = settings.minecraft_version;
 let mcdata = null;
@@ -64,6 +65,9 @@ export function initBot(username) {
     }
     if (!mc_version || mc_version === "auto") {
         delete options.version;
+    } else {
+        // before mineflayer loads its block tables from the same data: see modded_registry.js
+        try { addUnknownBlocks(minecraftData(mc_version)); } catch (err) { console.warn('[mcdata] unknown blocks not added:', err.message); }
     }
     // how many chunks around it the bot asks the server for. The server gives the smaller of this and its own
     // view-distance, so this is what keeps a bot's world small on a server that lets a player see far
@@ -84,8 +88,13 @@ export function initBot(username) {
     let pendingPositionPacket = null;
     const POSITION_THROTTLE_MS = 50;
     const originalWrite = bot._client.write.bind(bot._client);
+    // Not on 26.3 and later: the server there takes one position per client tick, counted up to each tick_end, and
+    // kicks for a second (invalid_player_movement). mineflayer sends at most one per physics tick, right before that
+    // tick's tick_end, and a packet held back here would go out after it, next to the next tick's own.
+    let oneMovePerTick = null;
     bot._client.write = function(name, data) {
-        if (name === 'position' || name === 'position_look' || name === 'look') {
+        oneMovePerTick ??= bot.registry ? bot.registry.version['>=']('26.3') : null;
+        if (!oneMovePerTick && (name === 'position' || name === 'position_look' || name === 'look')) {
             const now = Date.now();
             if (now - lastPositionUpdate < POSITION_THROTTLE_MS) {
                 // Queue this packet so the last position update is never lost
@@ -161,6 +170,7 @@ export { isHuntable, isHostile, isNeutral, isHarmless, isBabyPiglin, noteAggro, 
 export function useVersion(version) {
     mc_version = version;
     mcdata = minecraftData(mc_version);
+    addUnknownBlocks(mcdata); // modded block states the data does not know are solid, undiggable blocks
     Item = prismarine_items(mc_version);
 }
 

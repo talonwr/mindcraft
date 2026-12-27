@@ -12,10 +12,10 @@ index fb2766a..0c2c635 100644
        }
        if (!windowCraftingTable.type.startsWith('minecraft:crafting')) {
 diff --git a/node_modules/mineflayer/lib/plugins/digging.js b/node_modules/mineflayer/lib/plugins/digging.js
-index 5ae5552..d4d8b09 100644
+index 2369f05..bd6c366 100644
 --- a/node_modules/mineflayer/lib/plugins/digging.js
 +++ b/node_modules/mineflayer/lib/plugins/digging.js
-@@ -155,7 +155,23 @@ function inject (bot) {
+@@ -159,7 +159,23 @@ function inject (bot) {
        bot.targetDigBlock = null
        bot.targetDigFace = null
        bot.lastDigTime = performance.now()
@@ -39,7 +39,7 @@ index 5ae5552..d4d8b09 100644
      }
  
      const eventName = `blockUpdate:${block.position}`
-@@ -233,7 +249,7 @@ function inject (bot) {
+@@ -238,7 +254,7 @@ function inject (bot) {
      const currentlyHeldItem = bot.heldItem
      if (currentlyHeldItem) {
        type = currentlyHeldItem.type
@@ -48,7 +48,7 @@ index 5ae5552..d4d8b09 100644
      }
  
      // Append helmet enchantments (because Aqua Affinity actually affects dig speed)
-@@ -241,9 +257,12 @@ function inject (bot) {
+@@ -246,9 +262,12 @@ function inject (bot) {
      const headEquippedItem = bot.inventory.slots[headEquipmentSlot]
      if (headEquippedItem) {
        const helmetEnchantments = headEquippedItem.enchants
@@ -63,7 +63,7 @@ index 5ae5552..d4d8b09 100644
      return block.digTime(
        type,
 diff --git a/node_modules/mineflayer/lib/plugins/inventory.js b/node_modules/mineflayer/lib/plugins/inventory.js
-index bab0eef..79287d3 100644
+index dc2b68a..6da25a3 100644
 --- a/node_modules/mineflayer/lib/plugins/inventory.js
 +++ b/node_modules/mineflayer/lib/plugins/inventory.js
 @@ -1,6 +1,6 @@
@@ -71,11 +71,11 @@ index bab0eef..79287d3 100644
  const { Vec3 } = require('vec3')
 -const { once, sleep, createDoneTask, createTask, withTimeout } = require('../promise_utils')
 +const { once, sleep, createDoneTask, createTask, withTimeout, onceWithCleanup } = require('../promise_utils')
+ const { getPlayerActionIds } = require('../playerActionIds')
  const { toNotchianYaw, toNotchianPitch } = require('../conversions')
  
- module.exports = inject
-@@ -30,9 +30,12 @@ function inject (bot, { hideErrors }) {
-   let sequence = 0
+@@ -31,9 +31,12 @@ function inject (bot, { hideErrors }) {
+   let eatingTask = createDoneTask()
  
    let nextActionNumber = 0 // < 1.17
 -  let stateId = -1
@@ -89,7 +89,7 @@ index bab0eef..79287d3 100644
      bot._client.on('window_items', listener)
      bot._client.on('set_slot', listener)
    }
-@@ -370,7 +373,8 @@ function inject (bot, { hideErrors }) {
+@@ -375,7 +378,8 @@ function inject (bot, { hideErrors }) {
      }
  
      window.withdraw = async (itemType, metadata, count, nbt) => {
@@ -99,7 +99,7 @@ index bab0eef..79287d3 100644
          throw new Error('Unable to withdraw, Bot inventory is full.')
        }
        const options = {
-@@ -402,16 +406,34 @@ function inject (bot, { hideErrors }) {
+@@ -407,16 +411,34 @@ function inject (bot, { hideErrors }) {
      }
    }
  
@@ -136,7 +136,7 @@ index bab0eef..79287d3 100644
      extendWindow(window)
      return window
    }
-@@ -629,7 +651,7 @@ function inject (bot, { hideErrors }) {
+@@ -634,7 +656,7 @@ function inject (bot, { hideErrors }) {
      if (bot.supportFeature('stateIdUsed')) { // 1.17.1 +
        bot._client.write('window_click', {
          windowId: window.id,

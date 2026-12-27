@@ -1,8 +1,16 @@
 diff --git a/node_modules/prismarine-physics/index.js b/node_modules/prismarine-physics/index.js
-index d95ce7f..c00f404 100644
+index d95ce7f..383d2c6 100644
 --- a/node_modules/prismarine-physics/index.js
 +++ b/node_modules/prismarine-physics/index.js
-@@ -34,6 +34,9 @@ function Physics (mcData, world) {
+@@ -19,6 +19,7 @@ function Physics (mcData, world) {
+   blockSlipperiness[slimeBlockId] = 0.8
+   blockSlipperiness[blocksByName.ice.id] = 0.98
+   blockSlipperiness[blocksByName.packed_ice.id] = 0.98
++  if (blocksByName.brittle_ice) blockSlipperiness[blocksByName.brittle_ice.id] = 0.98
+   if (blocksByName.frosted_ice) { // 1.9+
+     blockSlipperiness[blocksByName.frosted_ice.id] = 0.98
+   }
+@@ -34,6 +35,9 @@ function Physics (mcData, world) {
    const lavaIds = [blocksByName.lava.id, blocksByName.flowing_lava ? blocksByName.flowing_lava.id : -1]
    const ladderId = blocksByName.ladder.id
    const vineId = blocksByName.vine.id
@@ -12,7 +20,7 @@ index d95ce7f..c00f404 100644
    const scaffoldingId = blocksByName.scaffolding ? blocksByName.scaffolding.id : -1 // 1.14+
  
    // NOTE: Copper trapdoors is coming in 1.21.
-@@ -439,7 +442,7 @@ function Physics (mcData, world) {
+@@ -439,7 +443,7 @@ function Physics (mcData, world) {
    function isOnLadder (world, pos) {
      const block = world.getBlock(pos)
      if (!block) { return false }
@@ -21,3 +29,25 @@ index d95ce7f..c00f404 100644
      if (scaffoldingId !== -1 && block.type === scaffoldingId) { return true }
  
      // Since 1.9, when a trapdoor satisfies the following conditions, it also becomes climbable:
+diff --git a/node_modules/prismarine-physics/lib/features.json b/node_modules/prismarine-physics/lib/features.json
+index 647ea48..8bf6578 100644
+--- a/node_modules/prismarine-physics/lib/features.json
++++ b/node_modules/prismarine-physics/lib/features.json
+@@ -7,7 +7,7 @@
+   {
+     "name": "proportionalLiquidGravity",
+     "description": "Liquid gravity is a proportion of normal gravity",
+-    "versions": ["1.13", "1.14", "1.15", "1.16", "1.17", "1.18", "1.19", "1.20", "1.21", "26.1"]
++    "versions": ["1.13", "1.14", "1.15", "1.16", "1.17", "1.18", "1.19", "1.20", "1.21", "26.1", "26.2", "26.3", "26.4"]
+   },
+   {
+     "name": "velocityBlocksOnCollision",
+@@ -22,7 +22,7 @@
+   {
+     "name": "climbUsingJump",
+     "description": "Entity can climb ladders and vines by pressing jump",
+-    "versions": ["1.14", "1.15", "1.16", "1.17", "1.18", "1.19", "1.20", "1.21", "26.1"]
++    "versions": ["1.14", "1.15", "1.16", "1.17", "1.18", "1.19", "1.20", "1.21", "26.1", "26.2", "26.3", "26.4"]
+   },
+   {
+     "name": "climbableTrapdoor",

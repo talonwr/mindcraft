@@ -16,8 +16,8 @@
         "google-translate-api-x": "^10.7.1",
         "groq-sdk": "^0.15.0",
         "minecraft-assets": "^1.16.0",
-        "minecraft-data": "^3.97.0",
-        "mineflayer": "4.39.0",
+        "minecraft-data": "file:/Users/talon/red/minecraft/vendor/dist/minecraft-data-3.120.0-red263.tgz",
+        "mineflayer": "file:/Users/talon/red/minecraft/vendor/dist/mineflayer-4.39.1-red263.tgz",
         "mineflayer-armor-manager": "^2.0.1",
         "mineflayer-auto-eat": "^3.3.6",
         "mineflayer-collectblock": "^1.4.1",
@@ -37,7 +37,11 @@
     },
     "overrides": {
         "canvas": "^3.1.0",
-        "gl": "^8.1.6"
+        "gl": "^8.1.6",
+        "minecraft-data": "$minecraft-data",
+        "minecraft-protocol": "file:/Users/talon/red/minecraft/vendor/dist/minecraft-protocol-1.68.0-red263.tgz",
+        "mineflayer": "$mineflayer",
+        "prismarine-chunk": "file:/Users/talon/red/minecraft/vendor/dist/prismarine-chunk-1.41.0-red263.tgz"
     },
     "scripts": {
         "postinstall": "patch-package",
