@@ -1261,6 +1261,7 @@ export const RANGED_V1 = (e) => RANGED_MOBS.includes(e.name); // tactics.drowned
 export const FOE_V1 = { foe: (e) => mc.isHostile(e), told: (e, ms) => mc.noteAggro(e, ms), strikeOk: () => true }; // tactics.neutral_restraint: whatever isHostile
 export const ARCHER_RUSH_V1 = { walkJustBegun: (bot, now, since) => now - since < 2500, rushNow: () => false, runsOn: (running) => running }; // tactics.archer_rush (combat.js)
 export const DEFEND_V1 = {}; // tactics.defend_companion (combat.js): nothing, the bot fights only what is after itself
+export const CREEPER_V1 = {}; // tactics.creeper_duel (meleeFight): v1's creeper code below, as it is
 export const PIECE_INTERNALS = { meleeFight: (...args) => meleeFight(...args) }; // the piece's defendPlayer fights with it
 const RUSH_FROM = FIGHT.reflexes.rush_archer_from;           // an archer is rushed under direct control from this far, with no shield
 const RUSH_WEAVE_OUTSIDE = 5;   // further than this from it, the rush slants to one side and the other
@@ -1768,6 +1769,20 @@ async function meleeFight(bot, pick, retreat_health = 0) {
                 if (length < 0.1) return false;
                 return safeToStand(bot, me.plus(away.scaled(0.7 / length))) && safeToStand(bot, me.plus(away.scaled(1.4 / length)));
             };
+            // (lab) tactics.creeper_duel v2 (creeper-duel): the creeper struck at the edge of reach and run from at a sprint when lit (v1: the code below)
+            const CD = target.name === 'creeper' ? pieces.pick('tactics.creeper_duel', CREEPER_V1) : CREEPER_V1;
+            if (CD !== CREEPER_V1) {
+                const done = await CD.step(bot, target, { dist, dy, now, last_swing, cooldown: swingCooldown(bot), shield: shieldInOffhand(bot),
+                    raise: () => { if (!shield_up) { bot.activateItem(true); shield_up = true; } }, lower: lowerShield, safeToStand,
+                    weaponInHand: () => pieces.pick('tactics.best_weapon', WEAPON_V1).weaponInHand(bot, target), noteSwing: () => noteSwing(bot, target) });
+                if (done) {
+                    if (following) { bot.pathfinder.setGoal(null); following = null; CD.keys(bot, done.k); } // (the pathfinder lets go of the keys)
+                    if (done.swung) last_swing = bot._last_swing = Date.now();
+                    last_pos = bot.entity.position.clone();
+                    await new Promise(resolve => setTimeout(resolve, 50));
+                    continue;
+                }
+            }
             if (target.name === 'creeper' && dist <= 5 && Math.abs(dy) <= 2 && shieldInOffhand(bot) && fuse_lit && (now - target.lit_since > 800 || !room_behind())) {
                 if (following) { bot.pathfinder.setGoal(null); following = null; }
                 release();
