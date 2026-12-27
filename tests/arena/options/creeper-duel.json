@@ -1,0 +1,9 @@
+{
+ "piece": "creeper-duel",
+ "by": "designer",
+ "why": "Archers reference (time scale 10): creeper_skeleton with a weapon cleared 2/2 in only 218 of 745 fights; 461 cleared with 1 kill of 2 because the creeper blew itself up (on the shield, iron+, ~50 blocked; or 6-7 blocks off, wood/stone, never struck). A self-blown creeper is nobody's kill: 0.25 of the north star each. v1 backs off at a walk from a lit fuse and with a shield waits for the blast; v2 strikes it at the edge of reach before it lights, and runs past 7 at a sprint when it is lit so the fuse burns down, then strikes again.",
+ "options": [
+  { "path": "tactics.creeper_duel.version", "schema": { "type": "string", "enum": ["v1", "v2"] }, "default": "v1", "description": "Creeper in melee: v1 = as today (back off a lit fuse at a walk; with a shield, take the blast); v2 = strike it at the edge of reach, sprint past 7 when lit, strike again." },
+  { "path": "tactics.creeper_duel.late_ms", "schema": { "type": "number", "minimum": 400, "maximum": 1400 }, "default": 900, "description": "v2 only: RED's count of a lit fuse (ms of 1500) past which, within 6 blocks, only a killing blow is struck; else the shield if he has one, else he runs." }
+ ]
+}
