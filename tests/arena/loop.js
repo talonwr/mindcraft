@@ -423,15 +423,27 @@ function gate(w, busy = false) { // busy: a chunk runs there (memory is then the
 }
 // (fighen-vm) a VM on a shared host: no new chunk while the HOST's 1-min load average is over host_gate.max_load1 or
 // its MemAvailable under host_gate.min_avail_mb (read over SSH from the Mini: /proc/loadavg, /proc/meminfo).
+// (mbp-boss, 2026-12-27) os: "mac" reads sysctl vm.loadavg instead, and max_other_cpu with other_users gates on the summed
+// %CPU of those users' processes (the forge builder's iOS Simulator runs took ~510% and bot fights died in seconds:
+// screens 20:00-22:30Z that day were biased low). A gate only holds back the next chunk; a running chunk finishes.
 function hostGate(w) {
-    const g = w.host_gate;
-    const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', g.ssh, 'cat /proc/loadavg; grep MemAvailable /proc/meminfo'], { encoding: 'utf8', timeout: 30000 });
-    const load = Number((r.stdout || '').split(/\s+/)[0]), avail = Math.round(Number((/MemAvailable:\s+(\d+)/.exec(r.stdout || '') || [])[1]) / 1024);
-    if (r.status !== 0 || !Number.isFinite(load) || !Number.isFinite(avail)) return { open: false, why: `host ${g.ssh} not read` };
-    w.host_seen = { load, avail_mb: avail };
+    const g = w.host_gate, mac = g.os === 'mac';
+    const cmd = mac ? 'sysctl -n vm.loadavg; ps -Ao user=,pcpu=' : 'cat /proc/loadavg; grep MemAvailable /proc/meminfo';
+    const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', g.ssh, cmd], { encoding: 'utf8', timeout: 30000 });
+    const outp = r.stdout || '';
+    const load = mac ? Number((/\{?\s*([\d.]+)/.exec(outp) || [])[1]) : Number(outp.split(/\s+/)[0]);
+    const avail = mac ? undefined : Math.round(Number((/MemAvailable:\s+(\d+)/.exec(outp) || [])[1]) / 1024);
+    if (r.status !== 0 || !Number.isFinite(load) || (!mac && !Number.isFinite(avail))) return { open: false, why: `host ${g.ssh} not read` };
+    let other;
+    if (mac && g.max_other_cpu !== undefined) {
+        const users = new Set(g.other_users ?? []);
+        other = Math.round(outp.split('\n').slice(1).map(l => l.trim().split(/\s+/)).filter(([u, c]) => users.has(u) && Number.isFinite(+c)).reduce((s, [, c]) => s + +c, 0));
+    }
+    w.host_seen = { load, avail_mb: avail, other_cpu: other };
     const why = [];
     if (g.max_load1 !== undefined && load > g.max_load1) why.push(`host load ${load} > ${g.max_load1}`);
     if (g.min_avail_mb !== undefined && avail < g.min_avail_mb) why.push(`host memory available ${avail} MB < ${g.min_avail_mb}`);
+    if (other !== undefined && other > g.max_other_cpu) why.push(`${[...(g.other_users ?? [])].join('/')} using ${other}% CPU > ${g.max_other_cpu}%`);
     return { open: !why.length, why: why.join(', ') };
 }
 function guardEnv(w) {
