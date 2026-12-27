@@ -1,0 +1,32 @@
+From c78fae5439470897d8eb18b9ebaf9214ef0d1980 Mon Sep 17 00:00:00 2001
+From: "Red (coder)" <red@randall.local>
+Date: Sat, 26 Dec 2026 21:38:40 -0700
+Subject: [PATCH 3/3] pc 26.3: animateWithoutSwings feature (port of PR #1354,
+ kept sorted)
+
+---
+ data/pc/common/features.json | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/data/pc/common/features.json b/data/pc/common/features.json
+index 7aa0aa0..5fac179 100644
+--- a/data/pc/common/features.json
++++ b/data/pc/common/features.json
+@@ -23,6 +23,14 @@
+       "latest"
+     ]
+   },
++  {
++    "name": "animateWithoutSwings",
++    "description": "the animation packet (ClientboundAnimatePacket) keeps only wake up (0), critical hit (1) and magic critical hit (2); arm swings come in the swing_animation packet",
++    "versions": [
++      "26.3",
++      "latest"
++    ]
++  },
+   {
+     "name": "anvilNameLengthIsFifty",
+     "description": "the maximum custom name length in an anvil is 50 characters instead of 35",
+-- 
+2.54.0 (Apple Git-157)
+

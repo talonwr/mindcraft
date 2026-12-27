@@ -3191,6 +3191,11 @@ export async function breakBlockAt(bot, x, y, z) {
             return true;
         }
 
+        if (!block.diggable) {
+            // bedrock, barriers, and the unknown_block that stands for a modded block the bot has no data for
+            log(bot, `Can't break ${block.name} at x:${x.toFixed(1)}, y:${y.toFixed(1)}, z:${z.toFixed(1)}.`);
+            return false;
+        }
         if (bot.entity.position.distanceTo(block.position) > 4.5) {
             let pos = block.position;
             let movements = new pf.Movements(bot);
@@ -3524,7 +3529,14 @@ export async function discard(bot, itemName, num=-1) {
             break;
         }
         let to_discard = num === -1 ? item.count : Math.min(num - discarded, item.count);
-        await bot.toss(item.type, null, to_discard);
+        if (to_discard === item.count) {
+            await bot.tossStack(item); // by slot: also works for an item the game data does not know (named 'unknown')
+        } else if (!bot.registry.items[item.type]) {
+            log(bot, `Can't drop part of a stack of ${itemName}, only all of it.`);
+            break;
+        } else {
+            await bot.toss(item.type, null, to_discard);
+        }
         discarded += to_discard;
         if (num !== -1 && discarded >= num) {
             break;

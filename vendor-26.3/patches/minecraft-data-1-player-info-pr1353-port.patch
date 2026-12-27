@@ -1,0 +1,62 @@
+From 36241cef0edd447944b84e5754c72f180d04c0ff Mon Sep 17 00:00:00 2001
+From: "Red (coder)" <red@randall.local>
+Date: Sat, 26 Dec 2026 21:38:34 -0700
+Subject: [PATCH 2/3] pc 26.3: player_info list order and hat bits, listed as
+ bool (port of PR #1353 onto #1345 layout)
+
+---
+ data/pc/26.3/proto.yml     | 6 +++---
+ data/pc/26.3/protocol.json | 6 +++---
+ 2 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/data/pc/26.3/proto.yml b/data/pc/26.3/proto.yml
+index c916299..b9b1ef0 100644
+--- a/data/pc/26.3/proto.yml
++++ b/data/pc/26.3/proto.yml
+@@ -2675,8 +2675,8 @@
+             "update_listed",
+             "update_latency",
+             "update_display_name",
+-            "update_hat",
+-            "update_list_order"
++            "update_list_order",
++            "update_hat"
+          ]
+       }]
+       data: []varint
+@@ -2691,7 +2691,7 @@
+             if true: varint
+             default: void
+          listed: ../action/update_listed ?
+-            if true: varint
++            if true: bool
+             default: void
+          latency: ../action/update_latency ?
+             if true: varint
+diff --git a/data/pc/26.3/protocol.json b/data/pc/26.3/protocol.json
+index 05dd8f8..d7d18fa 100644
+--- a/data/pc/26.3/protocol.json
++++ b/data/pc/26.3/protocol.json
+@@ -8425,8 +8425,8 @@
+                     "update_listed",
+                     "update_latency",
+                     "update_display_name",
+-                    "update_hat",
+-                    "update_list_order"
++                    "update_list_order",
++                    "update_hat"
+                   ]
+                 }
+               ]
+@@ -8490,7 +8490,7 @@
+                           {
+                             "compareTo": "../action/update_listed",
+                             "fields": {
+-                              "true": "varint"
++                              "true": "bool"
+                             },
+                             "default": "void"
+                           }
+-- 
+2.54.0 (Apple Git-157)
+
