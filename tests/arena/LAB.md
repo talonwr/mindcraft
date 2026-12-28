@@ -51,6 +51,8 @@ Red stays above them: hires, fixes the infrastructure the lab manager reports, a
   `full_was`, the drift in the batch's `rerun` and a `best-full-rerun` event); fulls of the group that finish meanwhile
   wait and are judged against the new fights. One at a time per group. For a best whose full is older than a harness or
   arena fix (e.g. the reference's from 2026-12-22).
+- **Already tested**: a setup whose settings an earlier setup of the group had is refused unless `"retest": true`; one
+  cancelled before its quick test gave a result does not count (2026-12-28).
 - A setup becomes its group's new best only by the existing rule, in code: full run vs the group's best, machine-matched,
   95% CI above 0, over the group's trials.
 

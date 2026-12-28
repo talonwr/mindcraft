@@ -346,7 +346,9 @@ C['start-test'] = () => {
     const problems = [], setups = [];
     const opts = new Map(optionList().map(o => [o.key, o]));
     const norm = (s) => JSON.stringify(withOptionDefaults(s));
-    const tested = new Map(Object.values(S.batches).filter(B => B.settings && !B.extra_of && !B.exam_of && B.group === g).map(B => [norm(B.settings), B.id]));
+    // (2026-12-28) a setup cancelled before its screen gave a result was never tested: it does not count (its fights, if any, are reused)
+    const untested = (B) => B.status === 'cancelled' && !B.screen;
+    const tested = new Map(Object.values(S.batches).filter(B => B.settings && !B.extra_of && !B.exam_of && !B.rebaseline_of && B.group === g && !untested(B)).map(B => [norm(B.settings), B.id]));
     tested.set(norm(inc.settings), inc.id);
     const list = doc.setups ?? [];
     if (!Array.isArray(list)) fail('setups must be a list');
