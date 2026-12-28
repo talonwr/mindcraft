@@ -257,11 +257,21 @@ function pickMedium(pool, screenIds, n) {
 // its trials (--test: 2), exam = its full trials. Kept in the state once picked; a state picked by an older rule
 // (S.groups[g].screen_pick !== SCREEN_PICK) gets a new screen and medium (respread()).
 const SCREEN_PICK = 'spread-by-enemy-1'; // Talon 2026-12-22: the plain 50 hardest were lopsided (flyers all wither)
+// (2026-12-28) screen floor: in the groups named by --screen-floor-groups (default archers, archers-bow; "all" or "none")
+// the screen skips trials the reference scores under --screen-floor (0.1), as the medium's 0.1-0.9 rule: the archers'
+// 50 hardest were 49 no-gear fights everyone scores ~0.02 on, so a screen there was noise. Same spread over the enemy
+// kinds, the hardest eligible inside each (unscored trials stay eligible). A group whose rule changes gets its new
+// screen and medium through respread() at the loop's start (pickOf(g) is its screen_pick tag).
+const SCREEN_FLOOR = Number(argv['screen-floor'] ?? 0.1);
+const FLOOR_GROUPS = (() => { const v = String(argv['screen-floor-groups'] ?? 'archers,archers-bow'); return v === 'all' ? null : v === 'none' ? [] : v.split(','); })();
+const floorOn = (g) => SCREEN_FLOOR > 0 && (FLOOR_GROUPS === null || FLOOR_GROUPS.includes(g));
+const pickOf = (g) => floorOn(g) ? `${SCREEN_PICK}+floor${SCREEN_FLOOR}` : SCREEN_PICK;
 function groupLists(g, saved) {
     const pool = ALL.filter(t => groupOf(t.trial_id) === g), ids = pool.map(t => t.trial_id);
-    const keep = saved?.screen_ids && saved.screen_pick === SCREEN_PICK;
+    const keep = saved?.screen_ids && saved.screen_pick === pickOf(g);
     let screen = keep ? saved.screen_ids : null;
-    if (!screen) { screen = spreadScreenTrials(pool, refScores, SUITE.screen_size).map(t => t.trial_id); if (TEST) screen = screen.slice(0, argv['screen-size'] ?? 2); }
+    const eligible = floorOn(g) ? pool.filter(t => !refScores.has(t.trial_id) || refScores.get(t.trial_id) >= SCREEN_FLOOR) : pool;
+    if (!screen) { screen = spreadScreenTrials(eligible, refScores, SUITE.screen_size).map(t => t.trial_id); if (TEST) screen = screen.slice(0, argv['screen-size'] ?? 2); }
     const full = TEST ? (saved?.full_ids ?? ids.filter(id => refScores.has(id) && !screen.includes(id)).slice(0, argv['full-size'] ?? 2)) : ids;
     const medium = (keep ? saved?.medium_ids : null) ?? pickMedium(pool, screen, argv['medium-size'] ?? (TEST ? 2 : 300));
     return { screen, medium, full, exam: full };
@@ -324,7 +334,7 @@ function newBatch(id, settings, parent, how, extra = {}) {
     S.groups[g].made = (S.groups[g].made ?? 0) + 1;
     ledger({ event: 'created', batch: id, group: g, parent, how, diff: d, ...(reuse.length ? { reuse } : {}) });
 }
-const newGroupState = (g, inc) => ({ incumbent: { ...JSON.parse(JSON.stringify(inc)), since: inc.since ?? now() }, screen_ids: GR[g].screen, medium_ids: GR[g].medium, screen_pick: SCREEN_PICK, ...(TEST ? { full_ids: GR[g].full } : {}),
+const newGroupState = (g, inc) => ({ incumbent: { ...JSON.parse(JSON.stringify(inc)), since: inc.since ?? now() }, screen_ids: GR[g].screen, medium_ids: GR[g].medium, screen_pick: pickOf(g), ...(TEST ? { full_ids: GR[g].full } : {}),
     opt: { sigma: 0.12, coord: { i: 0, dir: 1 } }, seen: [sigOf(inc.settings)], served: 0, made: 0, created: now() });
 if (!S) {
     rngState = 20261221;
@@ -343,7 +353,7 @@ if (!S) {
 }
 rngState = S.rng;
 // what this loop's code understands (lab.js refuses a slate field the running loop would drop): 2026-12-28 retest_baseline
-S.features = ['retest-baseline'];
+S.features = ['retest-baseline', 'screen-floor'];
 const spread = (ids) => { const c = {}; for (const id of ids) { const k = id.split('|')[0]; c[k] = (c[k] ?? 0) + 1; } return c; };
 log(`loop ${TEST ? '(TEST) ' : ''}started ${S.started}; groups ${GROUP_NAMES.map(g => `${g} (screen ${GR[g].screen.length}, medium ${GR[g].medium.length}, full ${GR[g].full.length} x ${FULL_REPEATS})`).join('; ')}; ` +
     `seed sets ${SCREEN_SEED_SET} / ${MEDIUM_SEED_SET} / ${FULL_SEED_SET}; workers ${WORKERS.map(w => `${w.name}:${w.arenas}`).join(' ')}; reference ${refLines.length} fights${S.groups ? '' : '; groups not set up yet: migrating this state'}`);
@@ -1273,9 +1283,9 @@ function rechunk(st, ids, stage) {
 }
 function respread() {
     for (const g of GROUP_NAMES) {
-        const G = S.groups[g]; if (G.screen_pick === SCREEN_PICK) continue;
+        const G = S.groups[g]; if (G.screen_pick === pickOf(g)) continue;
         const before = { screen: G.screen_ids ?? [], medium: G.medium_ids ?? [] };
-        G.screen_ids = GR[g].screen; G.medium_ids = GR[g].medium; G.screen_pick = SCREEN_PICK;
+        G.screen_ids = GR[g].screen; G.medium_ids = GR[g].medium; G.screen_pick = pickOf(g);
         const kinds = (ids) => ids.reduce((m, id) => { const k = id.split('|')[0]; m[k] = (m[k] ?? 0) + 1; return m; }, {});
         const touched = [];
         for (const B of Object.values(S.batches)) {
@@ -1302,11 +1312,11 @@ function respread() {
                 touched.push(`${X.id}/${stage}(${miss.length})`);
             }
         }
-        const info = { group: g, rule: SCREEN_PICK, screen: { before: kinds(before.screen), after: kinds(G.screen_ids), kept: G.screen_ids.filter(id => before.screen.includes(id)).length },
+        const info = { group: g, rule: pickOf(g), screen: { before: kinds(before.screen), after: kinds(G.screen_ids), kept: G.screen_ids.filter(id => before.screen.includes(id)).length },
             medium: { before: kinds(before.medium), after: kinds(G.medium_ids), n_before: before.medium.length, n_after: G.medium_ids.length }, rechunked: touched };
         ledger({ event: 'respread', ...info });
-        event({ event: 'respread', group: g, screen: info.screen.after, medium_trials: G.medium_ids.length, note: 'the quick test is now spread over the group\'s enemy kinds (an even share each, the hardest inside each); quick tests judged before were on the old screen' });
-        log(`${g}: screen re-picked (${SCREEN_PICK}): ${JSON.stringify(info.screen.after)}, ${info.screen.kept} of ${G.screen_ids.length} kept (the rest new); medium ${before.medium.length} -> ${G.medium_ids.length}; re-chunked ${touched.join(' ') || '-'}`);
+        event({ event: 'respread', group: g, screen: info.screen.after, medium_trials: G.medium_ids.length, note: `the quick test is now spread over the group's enemy kinds (an even share each, the hardest inside each)${floorOn(g) ? `, skipping trials the reference scores under ${SCREEN_FLOOR}` : ''}; quick tests judged before were on the old screen` });
+        log(`${g}: screen re-picked (${pickOf(g)}): ${JSON.stringify(info.screen.after)}, ${info.screen.kept} of ${G.screen_ids.length} kept (the rest new); medium ${before.medium.length} -> ${G.medium_ids.length}; re-chunked ${touched.join(' ') || '-'}`);
     }
 }
 

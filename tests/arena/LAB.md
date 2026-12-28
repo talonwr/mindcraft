@@ -63,6 +63,10 @@ Red stays above them: hires, fixes the infrastructure the lab manager reports, a
   reference's in archers, archers-bow, melee-heavy: 2026-12-23/24, before the arena-leak fix of 2026-12-25).
 - **Already tested**: a setup whose settings an earlier setup of the group had is refused unless `"retest": true`; one
   cancelled before its quick test gave a result does not count (2026-12-28).
+- **Screen floor** (2026-12-28): in archers and archers-bow (loop.js `--screen-floor-groups`, default `archers,archers-bow`;
+  `all` / `none`) the quick test skips trials the reference scores under 0.1 (`--screen-floor`), like the medium's 0.1-0.9
+  rule: there the 50 hardest were 49 no-gear fights everyone scores ~0.02 on. The group's medium is picked again without the
+  new screen's trials (still up to 300).
 - A setup becomes its group's new best only by the existing rule, in code: full run vs the group's best, machine-matched,
   95% CI above 0, over the group's trials.
 

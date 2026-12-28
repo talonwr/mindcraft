@@ -237,7 +237,9 @@ melee-heavy-bow 900 (horde5_bow, horde10_bow, horde20_bow, golem_horde_bow, drow
 again with a bow and 64 arrows), flyers 336 (blazes,
 ghast, wither). In `loop.js` each group (`S.groups[g]`) has its own incumbent, screen (its 50 hardest trials by the
 reference spread over its enemy kinds, `spreadScreenTrials`: an even share per kind, leftover to the kinds with the
-most trials, the hardest inside each; Talon 2026-12-22), medium (`pickMedium` over the group, not in its screen, up to 300), full (its
+most trials, the hardest inside each; Talon 2026-12-22; 2026-12-28: in the `--screen-floor-groups` (default archers,
+archers-bow; `all` / `none`) only trials the reference scores >= `--screen-floor` 0.1 are eligible, and a group whose rule
+changes gets its screen and medium picked again at the loop's start, `respread()`), medium (`pickMedium` over the group, not in its screen, up to 300), full (its
 trials x 3, fulls workers), exam (its trials on the exam seeds; pairs carry `group`), candidates, filler search (sigma,
 coordinate cursor, seen list) and the same statistics and rules over its own trials; `--max-waiting / --max-fulls /
 --max-mediums` apply per group. Every batch has `group`; state, ledger and events carry it. Fights are shared where the
