@@ -1,0 +1,9 @@
+{
+ "piece": "arrow-guard",
+ "by": "designer",
+ "why": "The shield's arrow guard (skills.js nextArrow, used by meleeFight, doorFight and the flight from danger) times only skeletons' bow draws: pillagers are not in it, so RED with a shield walks into crossbow bolts with the shield down. Archers reference retest (loop-1128), pillagers with a shield (iron/diamond/netherite): 4-8 pillager hits a fight, ~30% of those fights died 'shot by pillager'. v2 adds the vanilla crossbow cycle (charge 25 ticks, loaded 20-39 ticks, fires on sight, recharges at once) so the shield is up for the bolt.",
+ "options": [
+  { "path": "tactics.arrow_guard.version", "schema": { "type": "string", "enum": ["v1", "v2"] }, "default": "v1", "description": "Shield arrow guard: v1 = skeletons' bows only (today); v2 = pillagers' crossbows too (shield up from the end of a charge until the bolt, if the pillager sees RED)." },
+  { "path": "tactics.arrow_guard.lead_ms", "schema": { "type": "integer", "minimum": 100, "maximum": 700 }, "default": 300, "description": "v2 only: how many ms before the earliest a loaded pillager's bolt can land the shield goes up (larger = safer, more time standing behind the shield)." }
+ ]
+}

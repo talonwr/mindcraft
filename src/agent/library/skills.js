@@ -1618,6 +1618,9 @@ function nextArrow(bot, range = 16) {
     return nearest;
 }
 
+// (lab) tactics.arrow_guard (pieces/arrow-guard): v1 = nextArrow above (skeletons' bows only); v2 adds pillagers' crossbows
+export const ARROW_INTERNALS = { nextArrow: (...a) => nextArrow(...a), clearShot: (...a) => clearShot(...a), headPoint: (e) => headPoint(e) };
+
 /** (from m5c) The pathfinder leaves the block it built with in the hand, and a swing with a block is a swing with a fist. */
 async function weaponInHand(bot) {
     const W = pieces.pick('tactics.best_weapon', WEAPON_V1); if (W !== WEAPON_V1) return W.weaponInHand(bot); // (lab) best_weapon v2: the piece's (fight-reflexes/weapons.js)
@@ -1814,7 +1817,7 @@ async function meleeFight(bot, pick, retreat_health = 0) {
             // (from m5c) an arrow is about to be let go at the bot from near: it is faced with the shield up until it
             // has come. the shield is not held up otherwise: behind it the bot walks at a crawl, and the pathfinder
             // does not face the archer
-            const arrow = shieldInOffhand(bot) ? nextArrow(bot) : null;
+            const arrow = shieldInOffhand(bot) ? pieces.pick('tactics.arrow_guard', nextArrow)(bot) : null; // (lab) arrow_guard v2: pillagers' bolts too
             // with a walker in the bot's face as well, the shield is turned between the two so that it stops both; when
             // they are to opposite sides the walker is fought on and the arrow taken: standing still lets the rest in
             let shield_look = arrow ? headPoint(arrow.archer) : null;
@@ -6114,7 +6117,7 @@ async function doorFight(bot) {
                 const focus = creeper_any ?? close[0];
                 const want = [...SIDES].sort((a, b) => along(b, focus) - along(a, focus))[0];
                 if (!door) { await open(want); await weaponInHand(bot); in_line = now; continue; }
-                const arrow = shieldInOffhand(bot) ? nextArrow(bot) : null;
+                const arrow = shieldInOffhand(bot) ? pieces.pick('tactics.arrow_guard', nextArrow)(bot) : null; // (lab) arrow_guard v2: pillagers' bolts too
                 const creeper_vis = creeper_any && clearShot(bot, aimPoint(creeper_any));
                 const creeper_lit = creeper_any && (creeper_any.metadata?.[16] ?? -1) > 0;
                 const target = close.find(e => pieces.pick('tactics.neutral_restraint', FOE_V1).strikeOk(e) && Math.hypot(e.position.x - me.x, e.position.z - me.z) <= 3.3 && Math.abs(e.position.y - me.y) < 2 && clearShot(bot, aimPoint(e)));
@@ -6355,7 +6358,7 @@ export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
                 continue;
             }
             const has_shield = shieldInOffhand(bot);
-            const arrow = nextArrow(bot, 24);
+            const arrow = pieces.pick('tactics.arrow_guard', nextArrow)(bot, 24); // (lab) arrow_guard v2: pillagers' bolts too
             const arrow_vis = arrow && clearShot(bot, headPoint(arrow.archer), true);
             const close_walker = world.getNearestEntityWhere(bot, e => mc.isHostile(e) && !ARCHERS.includes(e.name), 3.8);
             // with a shield under arrow fire, block incoming arrows instead of taking them in the back while running
