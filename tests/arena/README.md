@@ -191,7 +191,7 @@ Each is `batches/loop-NNNN.json` (git-ignored) with `_meta.parent`. Screen: the 
 the first incumbent's screen). Pass = difficulty-weighted paired mean difference vs the incumbent's screen > 0.01;
 passers go to the medium (2026-12-22): ~300 trials (`S.medium_ids`, picked once: not in the screen, reference mean 0.1-0.9,
 round-robin over the scenarios, hardest first), 1 repeat on seed set `climb-medium-1`, any worker, machine-matched vs
-the incumbent's medium (its screen batch; extras fill every worker); at most `--max-mediums` 4 queued/running; pass =
+the incumbent's medium (its screen batch, or its `medium_batch` after a re-run of its baselines: LAB.md, `retest_best` with stages; extras fill every worker); at most `--max-mediums` 4 queued/running; pass =
 paired mean > 0, weighted > 0 and 95% CI lower bound > `--medium-ci-floor` -0.04 -> `waiting-full`, else
 `medium-rejected`. At most 2 fulls queued/running (the best medium first), 3 passers waiting. Full: the whole suite x 3 on seed set
 `reference` (paired seed for seed with the reference and every other full); new incumbent when the paired 95% CI

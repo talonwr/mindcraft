@@ -51,6 +51,16 @@ Red stays above them: hires, fixes the infrastructure the lab manager reports, a
   `full_was`, the drift in the batch's `rerun` and a `best-full-rerun` event); fulls of the group that finish meanwhile
   wait and are judged against the new fights. One at a time per group. For a best whose full is older than a harness or
   arena fix (e.g. the reference's from 2026-12-22).
+- **Re-running the best's quick baselines** (2026-12-28): `"retest_best": ["screen", "medium"]` (or `"screen"`, `"medium"`;
+  `"full"` in the list = `true` above) runs the group's best's settings again on the current code for those stages: a new
+  batch (`how: retest-baseline`, `status: baseline-rerun`, reusing no old fight) becomes at once the best's screen and / or
+  medium baseline (`screen_batch` / `medium_batch`; the old ones in `screen_was` / `medium_was`). The loop fights it on every
+  worker as extras (first in each worker's queue: the screen at once, the medium while a medium of the group is wanted);
+  the group's quick tests and mediums wait for those fights on their machines and are judged against them. When a stage's
+  fights are all in, its drift vs the old baseline is in the batch's `drift` and a `baseline-rerun-done` event. One at a
+  time per group and stage. Needs the loop running a commit that knows it (state `features` has `retest-baseline`);
+  lab.js refuses it otherwise. For a best whose screen / medium fights are older than a harness or arena fix (the
+  reference's in archers, archers-bow, melee-heavy: 2026-12-23/24, before the arena-leak fix of 2026-12-25).
 - **Already tested**: a setup whose settings an earlier setup of the group had is refused unless `"retest": true`; one
   cancelled before its quick test gave a result does not count (2026-12-28).
 - A setup becomes its group's new best only by the existing rule, in code: full run vs the group's best, machine-matched,

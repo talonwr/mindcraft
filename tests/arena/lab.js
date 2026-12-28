@@ -6,7 +6,8 @@
 //
 //   status | options | history [--last 30] | results --batch A [--vs B] [--by scenario|env|tier|companion|blocks] [--stage screen|medium|full]
 //   start-test --slate <file|-> [--group G]             (Tester) queue a slate for ONE group: results/loop/slates/pending/slate-NNNN.json
-//                                                       ("retest_best": true in the slate re-runs the group's best's full, first)
+//                                                       ("retest_best": true in the slate re-runs the group's best's full, first;
+//                                                        "retest_best": ["screen", "medium"] its quick baselines on the current code)
 //   bests                                               (Red) each group's best setup and its full-run score (read-only)
 //   revert --group G --to <batch id|reference> --reason "..."   (Red / lab manager) the group's incumbent back to an earlier one (loop request)
 // (groups, Talon 2026-12-22) every climb is per situation group (groups.json, loop.js): status, history, results,
@@ -174,11 +175,11 @@ const GROUP = { scenario: 0, tier: 1, env: 2, blocks: 3, companion: 4 };
 // ---------------- batches: what moved, how it did ----------------
 function optionList() { return allOptions({ examples: true }).map(o => ({ ...o, key: o.path.join('.') })); }
 function movedIn(B, o) { const v = getp(B.settings, o.path); return v !== undefined && JSON.stringify(v) !== JSON.stringify(o.default); }
-const realBatches = (S, g = null) => Object.values(S.batches).filter(B => !B.extra_of && !B.baseline && B.settings && (!g || B.group === g));
+const realBatches = (S, g = null) => Object.values(S.batches).filter(B => !B.extra_of && !B.baseline && !B.rebaseline_of && B.settings && (!g || B.group === g));
 // the exam is the lab manager's: its jobs and events stay out of everything the Tester reads
 const examJob = (B) => !!B && (!!B.exam_of || B.xstage === 'exam' || !!B.status?.startsWith('exam-'));
 const hideExam = (e) => !/^exam/.test(String(e.event ?? ''));
-const incMedium = (S, g = null) => incOf(S, g).screen_batch; // loop.js incOf('medium', g)
+const incMedium = (S, g = null) => incOf(S, g).medium_batch ?? incOf(S, g).screen_batch; // loop.js incOf('medium', g)
 const howOf = (B) => B.extra_of ? 'extra' : B.filler ? 'filler' : String(B.how ?? '').split(' ')[0] || null; // tester | filler | coordinate | random | baseline | extra
 const screenDone = (B) => !!B.screen && !['screen-queued', 'screening'].includes(B.status);
 function triedOf(S, o, g = null) {
@@ -406,23 +407,47 @@ C['start-test'] = () => {
     // (2026-12-26) retest_best: true re-runs the group's best's full (all its trials x 3, mbp-boss, ahead of every other
     // full); when it is done its fights are the best's full that every later full is judged against (fulls of the group
     // finishing meanwhile wait for it). For a best whose full is old (an older harness / arena) or "reference".
-    let retestBest = false;
+    // (2026-12-28) retest_best may name stages: true = ["full"] (as before); "screen" / "medium" / "full" or a list of them.
+    // "screen" / "medium" re-run the best's quick baselines on the current code (loop.js retest_baseline): a new batch with
+    // the best's settings becomes at once the group's screen and / or medium baseline; the loop fights it on every worker
+    // (as extras, first) and the group's screens / mediums wait for those fights and are judged against them. For a best
+    // whose screen / medium fights are older than a harness or arena fix (e.g. the reference's, 2026-12-23/24).
+    let retestBest = false, retestBase = [];
     if (doc.retest_best !== undefined && doc.retest_best !== false) {
-        const open = Object.values(S.batches).find(B => B.retest_best && B.group === g && ['full-queued', 'full-running'].includes(B.status));
-        const pend = existsSync(path.join(SLATES, 'pending')) ? readdirSync(path.join(SLATES, 'pending')).filter(f => f.endsWith('.json')).find(f => { const d = readJSON(path.join(SLATES, 'pending', f), {}); return d.group === g && d.retest_best; }) : null;
-        if (doc.retest_best !== true) problems.push('retest_best: true or leave it out');
-        else if (pend) problems.push(`retest_best: the pending ${pend.replace(/\.json$/, '')} already re-runs ${inc.id}'s full`);
-        else if (open) problems.push(`retest_best: ${open.id} already re-runs ${open.retest_best}'s full`);
-        else retestBest = true;
+        const STAGES = ['screen', 'medium', 'full'];
+        const want = doc.retest_best === true ? ['full'] : typeof doc.retest_best === 'string' ? [doc.retest_best] : Array.isArray(doc.retest_best) ? doc.retest_best : null;
+        const pendDocs = existsSync(path.join(SLATES, 'pending')) ? readdirSync(path.join(SLATES, 'pending')).filter(f => f.endsWith('.json')).map(f => [f, readJSON(path.join(SLATES, 'pending', f), {})]).filter(([, d]) => d.group === g) : [];
+        if (!want || !want.length || want.some(x => !STAGES.includes(x))) problems.push('retest_best: true (the full), or one or a list of "screen", "medium", "full"');
+        else {
+            if (want.includes('full')) {
+                const open = Object.values(S.batches).find(B => B.retest_best && B.group === g && ['full-queued', 'full-running'].includes(B.status));
+                const pend = pendDocs.find(([, d]) => d.retest_best)?.[0];
+                if (pend) problems.push(`retest_best: the pending ${pend.replace(/\.json$/, '')} already re-runs ${inc.id}'s full`);
+                else if (open) problems.push(`retest_best: ${open.id} already re-runs ${open.retest_best}'s full`);
+                else retestBest = true;
+            }
+            const quick = [...new Set(want.filter(x => x !== 'full'))];
+            if (quick.length && !(S.features ?? []).includes('retest-baseline')) problems.push(`retest_best: ${quick.join(' / ')}: the running loop does not know this yet (it needs a restart on a commit with retest_baseline, 2026-12-28); nothing queued for ${quick.join(' / ')}`);
+            else for (const st of quick) {
+                const pend = pendDocs.find(([, d]) => (d.retest_baseline ?? []).includes(st))?.[0];
+                const curB = S.batches[st === 'medium' ? incMedium(S, g) : inc.screen_batch];
+                const running = curB?.rebaseline_of && (curB.extras ?? []).some(x => S.batches[x]?.xstage === st && S.batches[x]?.status === 'extra-running');
+                if (st === 'medium' && !(S.groups?.[g]?.medium_ids ?? []).length) problems.push('retest_best: medium: the group has no medium list');
+                else if (pend) problems.push(`retest_best: ${st}: the pending ${pend.replace(/\.json$/, '')} already re-runs ${inc.id}'s ${st} baseline`);
+                else if (running) problems.push(`retest_best: ${st}: ${curB.id} is re-running ${inc.id}'s ${st} baseline now`);
+                else retestBase.push(st);
+            }
+        }
     }
-    if (!setups.length && !mediums.length && !fulls.length && !cancel.length && !retestBest) return out({ slate: null, group: g, accepted: 0, problems: problems.length ? problems : ['nothing to queue'] });
+    if (!setups.length && !mediums.length && !fulls.length && !cancel.length && !retestBest && !retestBase.length) return out({ slate: null, group: g, accepted: 0, problems: problems.length ? problems : ['nothing to queue'] });
     mkdirSync(path.join(SLATES, 'pending'), { recursive: true });
     const used = [...['pending', 'accepted', 'done', 'rejected', ''].flatMap(d => existsSync(path.join(SLATES, d)) ? readdirSync(path.join(SLATES, d)) : []), ...Object.keys(S.slates ?? {}).map(k => `${k}.json`)]
         .map(n => Number((/^slate-(\d+)\.json$/.exec(n) ?? [])[1] ?? 0));
     const num = updateLab((L2) => { const n = Math.max(L2.slates.next ?? 1, ...used.map(x => x + 1)); L2.slates.next = n + 1; return n; });
     const id = `slate-${String(num).padStart(4, '0')}`;
-    writeAtomic(path.join(SLATES, 'pending', `${id}.json`), JSON.stringify({ slate: id, group: g, created: now(), by: 'tester', note: doc.note ?? '', setups, mediums, fulls, cancel, ...(retestBest ? { retest_best: true, retest_best_why: String(doc.retest_best_why ?? doc.note ?? '').trim() } : {}), problems }, null, 1) + '\n');
-    out({ slate: id, group: g, accepted: setups.length, mediums, fulls, cancel, ...(retestBest ? { retest_best: `${inc.id}'s full (now ${inc.full_batch}) is re-run first; its new fights become the best's full` } : {}), problems });
+    writeAtomic(path.join(SLATES, 'pending', `${id}.json`), JSON.stringify({ slate: id, group: g, created: now(), by: 'tester', note: doc.note ?? '', setups, mediums, fulls, cancel, ...(retestBest ? { retest_best: true } : {}), ...(retestBase.length ? { retest_baseline: retestBase } : {}), ...(retestBest || retestBase.length ? { retest_best_why: String(doc.retest_best_why ?? doc.note ?? '').trim() } : {}), problems }, null, 1) + '\n');
+    out({ slate: id, group: g, accepted: setups.length, mediums, fulls, cancel, ...(retestBest ? { retest_best: `${inc.id}'s full (now ${inc.full_batch}) is re-run first; its new fights become the best's full` } : {}),
+        ...(retestBase.length ? { retest_baseline: `${inc.id}'s ${retestBase.join(' + ')} baseline (now ${retestBase.map(st => st === 'medium' ? incMedium(S, g) : inc.screen_batch).join(' / ')}) is fought again on every worker; the group's ${retestBase.join(' / ')} tests wait for it and are judged against it` } : {}), problems });
 };
 
 // ---------------- worktrees: smoke, submit, merge ----------------
