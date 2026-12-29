@@ -144,7 +144,7 @@ function parseArgs() {
     }
 }
 const opt = (k) => argv[k] === undefined || argv[k] === true ? null : String(argv[k]);
-const smokeHost = () => (readJSON(path.join(here, 'workers.json'), { workers: [] }).workers.find(w => w.primary) ?? { ssh: 'chrisrandall@mbp-boss' }).ssh;
+const smokeHost = () => readJSON(path.join(here, 'workers.json'), { workers: [] }).workers.find(w => w.primary && !w.disabled)?.ssh ?? fail('no primary worker: mbp-boss was retired (Talon, 2026-12-29) and the lab has no new home yet');
 function rsh(cmd, { timeout = 120000, input, ok = false } = {}) {
     const full = `export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; export ARENA_HOME="$HOME/${SMOKE.home}"; export ARENA_HEAP=${SMOKE.heap}; ${cmd}`;
     const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', smokeHost(), full], { encoding: 'utf8', timeout, input, maxBuffer: 256 * 1024 * 1024 });

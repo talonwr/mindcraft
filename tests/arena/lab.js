@@ -465,7 +465,7 @@ function wtSuite(wt, js) {
     if (r.status !== 0) fail(`worktree suite.js: ${(r.stderr || '').trim().split('\n').slice(-3).join(' ')}`);
     return JSON.parse(r.stdout);
 }
-function smokeHost() { const p = WORKERS().workers.find(w => w.primary) ?? { ssh: 'chrisrandall@mbp-boss' }; return p.ssh; }
+function smokeHost() { const p = WORKERS().workers.find(w => w.primary && !w.disabled); if (!p) throw new LabError('no primary worker: mbp-boss was retired (Talon, 2026-12-29) and the lab has no new home yet; smokes, replays and fulls wait for Red'); return p.ssh; }
 function rsh(cmd, { timeout = 120000, input, ok = false } = {}) {
     const full = `export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; export ARENA_HOME="$HOME/${SMOKE.home.replace(/^~\//, '')}"; export ARENA_HEAP=${SMOKE.heap}; ${cmd}`;
     const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', smokeHost(), full], { encoding: 'utf8', timeout, input, maxBuffer: 256 * 1024 * 1024 });
