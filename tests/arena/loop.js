@@ -413,9 +413,12 @@ function gate(w, busy = false) { // busy: a chunk runs there (memory is then the
     if (n?.tripped && w.guard?.latch) return { open: false, why: `guard tripped tonight (${n.tripped}): not restarted until tomorrow night` };
     // before a chunk; with host_gate.while_running also during one (2026-12-28: the forge builder's simulators took mbp-boss
     // from load 12 to 900 minutes into full chunks; fights died in seconds): two closed reads in a row hand the chunk back
+    // (2026-12-29) w.host_ok_at: the last read under the limits; fights that ended after it on a chunk handed back for the
+    // host are voided (voidRun), since the overload began somewhere after that read
     if (w.host_gate && (!busy || w.host_gate.while_running)) {
         const h = hostGate(w); w.host_closed = h.open ? 0 : (w.host_closed ?? 0) + 1;
-        if (!h.open && (!busy || w.host_closed >= 2)) return h;
+        if (h.open) w.host_ok_at = Date.now();
+        if (!h.open && (!busy || w.host_closed >= 2)) return { ...h, host: true };
     }
     try {
         if (w.gate === 'idle') {
@@ -532,7 +535,7 @@ function merge(b) {
         const ls = readLines(local); perWorker[wn] = ls;
         for (const l of ls) if (!union.has(lineId(l))) union.set(lineId(l), { ...l, worker: l.worker ?? wn });
     }
-    const all = [...union.values()];
+    const all = [...union.values()].filter(l => !voided(b, l)); // (2026-12-29) a voided fight never comes back from a stale copy
     S.counts ??= {}; S.counts[b] = all.filter(l => ANY_SEEDS.has(l.seed)).length;
     mkdirSync(path.dirname(localRes(b)), { recursive: true });
     writeFileSync(localRes(b), all.map(l => JSON.stringify(l)).join('\n') + (all.length ? '\n' : ''));
@@ -545,6 +548,33 @@ function merge(b) {
         primaryMeta(b);
     }
     return all;
+}
+// (2026-12-29) voided fights: S.voids [{worker, batch (none: every batch), from, to, why}]. A fight of that worker that
+// ended in [from, to] is not a result: merge() drops it, and voidRun() takes it out of the worker's and the primary's
+// trials.jsonl (into voided-<tag>.jsonl next to it), so run.js, which skips what trials.jsonl already has, fights it again.
+// Written by voidRun when a chunk is handed back for its host (host_gate), and by hand for a past overload (Red's void
+// of mbp-boss 2026-12-28T09:00Z..2026-12-29T13:14Z, results/<b>/voided-20261229.jsonl). An exam chunk's: exam.jsonl.
+const voided = (b, l) => (S.voids ?? []).some(v => (!v.batch || v.batch === b) && workerOf(l) === v.worker && l.at >= v.from && l.at <= v.to);
+function purgeRemote(target, b, wn, from, to, tag, file = 'trials.jsonl') { // on target's copy: move wn's fights that ended in [from, to] to voided-<tag>.jsonl
+    const def = target.name; // a line with no worker field is the file owner's (a fight run there)
+    const js = `const fs=require('fs'),[f,wn,from,to,tag,def]=process.argv.slice(1);if(!fs.existsSync(f))process.exit(0);const keep=[],gone=[];` +
+        `for(const x of fs.readFileSync(f,'utf8').split('\\n')){if(!x)continue;let l;try{l=JSON.parse(x)}catch{keep.push(x);continue}` +
+        `((l.worker??def)===wn&&l.at>=from&&l.at<=to?gone:keep).push(x)}if(!gone.length)process.exit(0);` +
+        `fs.appendFileSync(f.replace(/[^/]+\\.jsonl$/,'voided-'+tag+'.jsonl'),gone.join('\\n')+'\\n');fs.writeFileSync(f+'.tmp',keep.join('\\n')+(keep.length?'\\n':''));fs.renameSync(f+'.tmp',f);console.log(gone.length)`;
+    const q = (x) => `'${String(x).replace(/'/g, `'\\''`)}'`;
+    return Number(sh(target, `cd ${wdir(target)} && ${nodeOf(target)} -e ${q(js)} ${q(`tests/arena/results/${b}/${file}`)} ${q(wn)} ${q(from)} ${q(to)} ${q(tag)} ${q(def)}`, { timeout: 120000 }) || 0);
+}
+function voidRun(w, b, stage, c, from, why) {
+    const v = { worker: w.name, batch: b, from: new Date(from).toISOString(), to: now(), why };
+    (S.voids ??= []).push(v);
+    const tag = `hostgate-${v.to.slice(0, 10).replace(/-/g, '')}`;
+    let remote = 0;
+    const exam = stage === 'exam', file = exam ? 'exam.jsonl' : 'trials.jsonl', res = exam ? examRes(b) : localRes(b); // (an exam job's lines: exam.jsonl, on its worker only)
+    for (const t of [...new Set([w, ...(exam ? [] : [PRIMARY])].filter(Boolean))]) { try { remote += purgeRemote(t, b, w.name, v.from, v.to, tag, file); } catch (e) { log(`${b}: void on ${t.name} failed (${e.message.split('\n')[0]}); merge still drops those fights`); } }
+    const all = readLines(res), gone = all.filter(l => voided(b, l));
+    if (gone.length) { appendFileSync(path.join(path.dirname(res), `voided-${tag}.jsonl`), gone.map(l => JSON.stringify(l)).join('\n') + '\n'); writeFileSync(res, all.filter(l => !voided(b, l)).map(l => JSON.stringify(l)).join('\n') + (all.length > gone.length ? '\n' : '')); }
+    ledger({ event: 'void', batch: b, stage, chunk: c.n, worker: w.name, from: v.from, to: v.to, fights: gone.length, remote_lines: remote, why });
+    log(`${w.name}: ${b} ${stage} chunk ${c.n}: ${gone.length} fights since ${v.from} voided (${why}); the chunk goes round again`);
 }
 function primaryMeta(b, extra = {}) {
     const B = S.batches[b];
@@ -656,12 +686,16 @@ function covered(owner, stage, workers, g = null) {
 // --extra-timeout-min (30) never runs, and screens / mediums of its group waited on it forever (16 baseline extras on
 // mbp14 and dell-server held archers, archers-bow, melee-heavy and flyers). Such an extra is marked extra-failed (it no
 // longer counts as pending nor towards the 2 extras per worker), and covered() skips those workers until they are back.
-const downFor = (wn) => { const w = live.find(x => x.name === wn), t = S.unreachable?.[wn]; return !w ? Infinity : t ? Date.now() - t : 0; }; // S.unreachable: since when (kept across restarts)
-const stranded = (wn) => downFor(wn) >= (argv['extra-timeout-min'] ?? 30) * 60000;
+// (2026-12-29) "down" = unusable: unreachable OR its gate closed (outside its window, on battery, in use, host over its
+// limits...), since S.unusable[name] (kept across restarts; cleared only when its gate is open). Counting only unreachable
+// let mbp14 (on battery / outside its window, reachable now and then) reset the clock at each contact: its 6 baseline
+// extras were failed and made again about every hour (2026-12-29 07:22-12:34Z). --extra-timeout-min is now 60.
+const downFor = (wn) => { const w = live.find(x => x.name === wn), t = S.unusable?.[wn]; return !w ? Infinity : t ? Date.now() - t : 0; };
+const stranded = (wn) => downFor(wn) >= (argv['extra-timeout-min'] ?? 60) * 60000;
 function failStranded() {
     for (const X of Object.values(S.batches)) {
         if (!X.extra_of || X.exam_of || X.status !== 'extra-running' || !stranded(X.only)) continue;
-        X.status = 'extra-failed'; X.failed = { at: now(), why: `${X.only} ${downFor(X.only) === Infinity ? 'not a worker of this run' : 'unreachable'}` };
+        X.status = 'extra-failed'; X.failed = { at: now(), why: `${X.only} ${downFor(X.only) === Infinity ? 'not a worker of this run' : `unusable for ${Math.round(downFor(X.only) / 60000)} min (${S.unusable_why?.[X.only] ?? 'gate closed'})`}` };
         ledger({ event: 'extra-failed', batch: X.id, of: X.extra_of, worker: X.only, why: X.failed.why }); log(`${X.id}: failed (${X.failed.why}); ${X.extra_of}'s fights there are compared without it`);
     }
 }
@@ -745,7 +779,7 @@ function mergeExam(b) {
     const union = new Map(readLines(examRes(b)).map(l => [lineId(l), l]));
     const local = path.join(STATE_DIR, 'pull', B.only, `${b}.exam.jsonl`);
     if (w && rsyncFrom(w, `${resDir(w, b)}/exam.jsonl`, local)) for (const l of readLines(local)) if (!union.has(lineId(l))) union.set(lineId(l), { ...l, worker: l.worker ?? B.only });
-    const all = [...union.values()];
+    const all = [...union.values()].filter(l => !voided(b, l)); // (2026-12-29) voided fights stay out
     mkdirSync(path.dirname(examRes(b)), { recursive: true });
     writeFileSync(examRes(b), all.map(l => JSON.stringify(l)).join('\n') + (all.length ? '\n' : ''));
     S.counts ??= {}; S.counts[b] = all.filter(l => LEG.seeds.exam.has(l.seed) || Object.values(GR).some(L => L.seeds.exam.has(l.seed))).length; // progress (the stall check)
@@ -1190,7 +1224,7 @@ process.on('uncaughtException', (e) => { log(`error: ${e.stack || e}`); finish('
 // cleaned and the next chunk starts with the new settings). Added / enabled workers get the code before their first
 // chunk; disabled / removed ones are cleaned and dropped once their chunk is done. The primary stays as started.
 // A workers.json that does not parse is ignored (logged) until it does.
-const RUNTIME_KEYS = ['server_up', 'idle_since', 'fails', 'cooldown_until', 'pending_push', 'host_seen'];
+const RUNTIME_KEYS = ['server_up', 'idle_since', 'fails', 'cooldown_until', 'pending_push', 'host_seen', 'host_closed', 'host_ok_at'];
 let workersStamp = (() => { try { return statSync(WORKERS_FILE).mtimeMs; } catch { return 0; } })();
 let workersPending = null; // the parsed new workers.json, until every change in it is applied
 function reloadWorkers(live) {
@@ -1402,6 +1436,7 @@ while (!stopping) {
             const up = g.why !== 'unreachable';
             S.unreachable ??= {}; if (up) delete S.unreachable[w.name]; else S.unreachable[w.name] ??= Date.now();
             if (up && w.pending_push) { try { pushCode(w); w.pending_push = false; stopWorker(w, 'first contact'); } catch (e) { g.open = false; g.why = 'push failed'; } }
+            S.unusable ??= {}; S.unusable_why ??= {}; if (g.open) { delete S.unusable[w.name]; delete S.unusable_why[w.name]; } else { S.unusable[w.name] ??= Date.now(); S.unusable_why[w.name] = g.why; }
             if (cur) {
                 const alive = up && (() => { try { return bulkAlive(w); } catch { return null; } })();
                 const trip = up ? tripOf(w) : null;
@@ -1413,6 +1448,14 @@ while (!stopping) {
                 } else if (!up || !g.open) {
                     if (up) stopWorker(w, g.why); c.state = 'queued'; running.delete(w.name);
                     log(`${w.name}: ${cur.batch} ${cur.stage} chunk ${cur.n} handed back (${g.why})`);
+                    // (2026-12-29) handed back for its host: the fights that ended after the last good host read were fought
+                    // on an overloaded machine (mbp-boss 2026-12-28: RED died in 2-12 s): voided, so the chunk fights them again
+                    if (g.host) voidRun(w, cur.batch, cur.stage, c, Math.max(cur.started, w.host_ok_at ?? cur.started), `host over its limits: ${g.why}`);
+                } else if (alive === false && w.host_closed >= 1) {
+                    // ended while the host read over its limits once (the second read would have handed it back): its last
+                    // fights are voided the same way and the chunk goes round again (run.js keeps the earlier ones)
+                    c.state = 'queued'; running.delete(w.name);
+                    voidRun(w, cur.batch, cur.stage, c, Math.max(cur.started, w.host_ok_at ?? cur.started), `host over its limits at the chunk's end (${w.host_seen ? `load ${w.host_seen.load}${w.host_seen.other_cpu !== undefined ? `, other users ${w.host_seen.other_cpu}% CPU` : ''}` : 'host read'})`);
                 } else if (alive === false) {
                     c.state = 'done'; running.delete(w.name); w.fails = 0;
                     log(`${w.name}: ${cur.batch} ${cur.stage} chunk ${cur.n} finished (${Math.round((Date.now() - cur.started) / 60000)} min)`);
