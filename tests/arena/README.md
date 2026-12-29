@@ -203,12 +203,12 @@ and the weighted difference is positive. The exam (suite.json `exam`): each new 
 start for the incumbent then) run the whole suite x 1 on the exam seeds as exam jobs (`loop-exam-<batch>-<k>`, bulk.js
 `--exam`, fulls worker only, every other chunk there while exams wait (`--exam-order interleave`, default; `first`:
 right after its extras; `after-fulls`: after its full chunks, which starves them while any group has a full queued)) into `results/<job>/exam.jsonl`; both done -> `exam-done` event. Never read by any keep / revert decision.
-Workers (`workers.json`; the primary is fighen-vm: always, 14 arenas, the only one for fulls and exams, prefers full chunks; mbp-boss, the
+Workers (`workers.json`; the primary is fighen-vm: always, 19 arenas, the only one for fulls and exams, prefers full chunks; mbp-boss, the
 primary until 2026-12-29, is retired): mini (disabled; local, `~/red/arena-worker`,
 22:30-06:30 only, 2 arenas, server 46590 / RCON 46600, slots 41-42; start only with memory free >= 40%), mbp14
 (`~/red-arena`, portable Node 22 + Temurin 21, no Homebrew; 22:30-06:30, on AC, no input for 10 min, 3 arenas).
 fighen-vm (an LXD VM on the shared Linux box fighen, SSH alias `arena-fighen` via ProxyJump fighen, 10.213.47.10 on lxdbr0, no
-internet; 12 vCPU / 18 GiB, up all day; 14 arenas at **time scale 5** (at 10x its bots fall behind and score 0.22 low). The host
+internet; 12 vCPU / 18 GiB, up all day; 19 arenas at **time scale 5** (at 10x its bots fall behind and score 0.22 low). The host
 never deletes it: `red-arena-up` (21:00 Phoenix, and 3 min after boot) leaves a running VM alone, starts a stopped one with its
 disk, and launches one from image `red-arena-base` only when there is none; `red-arena-down` (timer disabled) only stops it.
 `red-arena-cpucap` holds it to 60% of fighen and lower when others work, so the whole machine stays under 80%. `host_gate`: no new
@@ -218,7 +218,7 @@ checkout's commit before each chunk and pushes it again to a rebuilt VM, and ref
 since the image. Host files: fighen:~/red-arena/vm/README.)
 fighen-mac (Talon's work MacBook, M3 8 cores / 8 GB, SSH alias `fighen-mac`, one way from the Mini only): `~/red-arena`, portable
 Node 22 + Temurin 21 by absolute path (no Homebrew; FIGHEN's own node and processes are not touched); like mbp14: 21:00-06:00,
-AC, no input for 10 min, caffeinate; 4 arenas at time scale 10, heap 2G; guard at 25% memory free / swap +1 GB.
+AC, no input for 10 min, caffeinate; 5 arenas at time scale 10, heap 2G; guard at 25% memory free / swap +1 GB.
 `workers.json` is read again while the loop runs (when its mtime changes): a worker's new settings (arenas, time_scale,
 gates, env) apply between its chunks (a running chunk finishes as started, then its arenas are cleaned); an enabled /
 added worker gets the code before its first chunk; a disabled / removed one is cleaned and dropped after its chunk; which

@@ -5,7 +5,7 @@ parts move to a new repo, talonwr/agent-laboratory, so any process can be optimi
 
 ## Machines (2026-12-29)
 
-The **primary** is **fighen-vm** (an LXD VM on Talon's work Linux box fighen; 14 arenas at 5x, up all day, capped at 60% of
+The **primary** is **fighen-vm** (an LXD VM on Talon's work Linux box fighen; 19 arenas at 5x, up all day, capped at 60% of
 fighen's CPU). It is the only machine for full runs and exams, and runs smokes and replays in a separate checkout. Until
 2026-12-29 all of that was mbp-boss (Talon's dad's laptop), now retired and never contacted. The other workers
 (`workers.json`) run quick tests and mediums. Every worker's fights are merged on the Mini (`results/`), which holds the
