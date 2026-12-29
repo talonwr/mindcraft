@@ -2,8 +2,9 @@
 
 Puts RED (this checkout's fighting code, mock model, the live modes in `red_modes.json`) in a walled 41x41 arena on a
 local Paper 1.21.11 server, gives him a gear tier, summons a scenario's mobs, and scores the fight from the
-server (RCON scoreboards: deaths, damage taken/blocked/dealt, kills). Runs on Chris's MacBook Pro under
-`~/builds/mc-arena` (server/, videos/, tools/ for playwright-core, browsers/ for its Chromium). Never on the Mini.
+server (RCON scoreboards: deaths, damage taken/blocked/dealt, kills). Runs on the workers in
+`workers.json` (the primary is the VM fighen-vm since 2026-12-29; until then Chris's MacBook Pro mbp-boss, `~/builds/mc-arena`,
+retired: paths with that name in older notes are history). `ARENA_HOME` holds server/. Never on the Mini.
 
 ## Start / stop the server (heap max 3G)
 
@@ -144,11 +145,13 @@ runner's clocks follow the server's ticks (`timescale.mjs`, preloaded through NO
 minecraft-protocol timers stay real. The fight's cap (suite: 5 minutes) is **game** time; every harness wait (RED's
 join, 150 s; a command reply, 15 s; reset, kit and poll waits) is **real** time (`__redClock.realNow/realSleep`).
 Validated speed and its numbers: PROGRESS.md ("Climb phase 2b"). Use the worker's **node@22**
-(`/opt/homebrew/opt/node@22/bin/node` on mbp-boss): node_modules' gl/canvas are built for it, and under node 24
+(`node` in workers.json: `/usr/local/bin/node` on fighen-vm): node_modules' gl/canvas are built for it, and under node 24
 RED's agent dies loading prismarine-viewer ("RED<k> did not join"). Validation batches: `--kind test` (meta.kind,
 the dashboard leaves them out).
 
 ### Distributed runs (`coord.js`, on the Mini only)
+(2026-12-29: history. coord.js kept its results on mbp-boss; it refuses to run now. The loop runs the fights.)
+
     node tests/arena/coord.js --batch reference --stage full --dry          # push the commit, check harness_hash on each worker
     node tests/arena/coord.js --batch reference --stage full --chunk 48 --time-scale N
     node tests/arena/coord.js --status --batch reference
@@ -200,26 +203,35 @@ and the weighted difference is positive. The exam (suite.json `exam`): each new 
 start for the incumbent then) run the whole suite x 1 on the exam seeds as exam jobs (`loop-exam-<batch>-<k>`, bulk.js
 `--exam`, fulls worker only, every other chunk there while exams wait (`--exam-order interleave`, default; `first`:
 right after its extras; `after-fulls`: after its full chunks, which starves them while any group has a full queued)) into `results/<job>/exam.jsonl`; both done -> `exam-done` event. Never read by any keep / revert decision.
-Workers (`workers.json`): mbp-boss (always, 6 arenas, prefers full chunks), mini (local, `~/red/arena-worker`,
+Workers (`workers.json`; the primary is fighen-vm: always, 14 arenas, the only one for fulls and exams, prefers full chunks; mbp-boss, the
+primary until 2026-12-29, is retired): mini (disabled; local, `~/red/arena-worker`,
 22:30-06:30 only, 2 arenas, server 46590 / RCON 46600, slots 41-42; start only with memory free >= 40%), mbp14
 (`~/red-arena`, portable Node 22 + Temurin 21, no Homebrew; 22:30-06:30, on AC, no input for 10 min, 3 arenas).
 fighen-vm (an LXD VM on the shared Linux box fighen, SSH alias `arena-fighen` via ProxyJump fighen, 10.213.47.10 on lxdbr0, no
-internet; the host's systemd timers `red-arena-up.timer` 21:00 / `red-arena-down.timer` 06:00 America/Phoenix launch it fresh
-from image `red-arena-base` and delete it; 12 vCPU / 18 GiB (balloon free-page-reporting on); window 21:00-05:45, 14 arenas at **time scale 5** (`time_scale` per worker: at 10x
-its bots fall behind and score 0.22 low against mbp-boss on the same seeds); `host_gate`: no new chunk while fighen's load1 > 14
-or MemAvailable < 4 GB; `ephemeral`: the loop pushes its commit again when the fresh VM's checkout is not on it, and refuses the
-VM if package.json / patches changed since the image (rebuild it). Host files: fighen:~/red-arena/vm/README.)
+internet; 12 vCPU / 18 GiB, up all day; 14 arenas at **time scale 5** (at 10x its bots fall behind and score 0.22 low). The host
+never deletes it: `red-arena-up` (21:00 Phoenix, and 3 min after boot) leaves a running VM alone, starts a stopped one with its
+disk, and launches one from image `red-arena-base` only when there is none; `red-arena-down` (timer disabled) only stops it.
+`red-arena-cpucap` holds it to 60% of fighen and lower when others work, so the whole machine stays under 80%. `host_gate`: no new
+chunk, and with `while_running` two bad reads in a row hand a running one back with its overloaded fights voided, while
+fighen's load1 > 14, MemAvailable < 4 GB, or the cap (`vm_cgroup`) leaves the VM under `min_vm_cpus`; `ephemeral`: the loop checks the
+checkout's commit before each chunk and pushes it again to a rebuilt VM, and refuses the VM if package.json / patches changed
+since the image. Host files: fighen:~/red-arena/vm/README.)
 fighen-mac (Talon's work MacBook, M3 8 cores / 8 GB, SSH alias `fighen-mac`, one way from the Mini only): `~/red-arena`, portable
 Node 22 + Temurin 21 by absolute path (no Homebrew; FIGHEN's own node and processes are not touched); like mbp14: 21:00-06:00,
 AC, no input for 10 min, caffeinate; 4 arenas at time scale 10, heap 2G; guard at 25% memory free / swap +1 GB.
 `workers.json` is read again while the loop runs (when its mtime changes): a worker's new settings (arenas, time_scale,
 gates, env) apply between its chunks (a running chunk finishes as started, then its arenas are cleaned); an enabled /
-added worker gets the code before its first chunk; a disabled / removed one is cleaned and dropped after its chunk; the
-primary stays as started; a file that does not parse is ignored (logged). No restart of the loop needed.
+added worker gets the code before its first chunk; a disabled / removed one is cleaned and dropped after its chunk; which
+worker is primary / fulls is read only at the loop's start; a file that does not parse is ignored (logged). No restart of the loop needed.
 `worker-guard.sh` runs beside each worker's server and stops its arenas itself (`worker-clean.sh`: only that
 worker's arena processes, by path / pid file / cwd) on: memory free < 30% or swap +512 MB over the night's start
 (mini: then off for the rest of the night), any input or battery (mbp14), the end of the window, or no chunk for
-15 min. Results land on mbp-boss in `results/<batch>/` (trials.jsonl + meta.json with `loop`), as the dashboard reads.
+15 min. Each worker keeps its own lines; the loop merges them all into the Mini's `results/<batch>/` (trials.jsonl + meta.json with
+`loop`), the lab's whole history (checked line for line against mbp-boss's last copy, 2026-12-29) and what the dashboard
+(`~/red/arena-dash`, port 5690) reads. A line with no `worker` is an old mbp-boss fight.
+When the fulls worker changes (`S.full_workers`), the loop's next start moves the fulls once (`moveFulls()`, event `fulls-moved`):
+candidates' fulls under way start over there and exam jobs pinned to the old one stop; queue a `retest_best` slate for every
+group before that start. A worker not reached 3 polls in a row gives its chunk back, and is cleaned at the next contact.
 Stops itself after 72 h from its first start, 45 min with no new fight, 5 tick errors or 9 failed chunk starts in a
 row, or 3 stages in a row with under half their fights.
 
@@ -271,9 +283,10 @@ option's default in `src/agent/fight/settings.js`, so a batch that leaves a piec
 `src/agent/fight/pieces/<piece>/index.js`, loaded by `pieces/index.js` only when one of its options is not at its default;
 hooks `install(bot)` (reflexes.js), `plan(agent, ctx)` (combat.js, each round, may take it), `targetScore(bot, e, score)`
 (skills.targetScore), `versions` + `pick(path, v1)` (the Designer's switch). Option files are not locked.
-**Smoke checkout** (mbp-boss, set up once): `~/builds/mc-arena-smoke/mindcraft` (a git repo that takes pushes, detached;
-node_modules copied from ~/builds/mc-arena/mindcraft), `~/builds/mc-arena-smoke/server` (the arena server's files without
-its world; server 25690, RCON 25700, query 25765), slots 20-21 (MindServer 8150-8151), time scale 10, heap 2G. The first
+**Smoke checkout** (on the primary: `smoke` in its workers.json entry, `smokebox.js`; fighen-vm since 2026-12-29):
+`~/arena-smoke/mindcraft` (a copy of ~/red-arena/mindcraft with its node_modules, takes pushes, detached),
+`~/arena-smoke/server` (the arena server's files without its world; server 25690, RCON 25700, query 25765, its own RCON
+password), slots 20-21 (MindServer 8150-8151), time scale 5, heap 2G. The first
 smoke on a fresh world fights during world generation (RED dies in seconds): run one throwaway smoke after a new world.
 
 ### Replays (`replay.js`, lab.js `fights` / `replay`): seeing why RED lost a fight
@@ -292,7 +305,7 @@ child process on the real clock (`recorder-child.mjs`): playwright's video came 
     node tests/arena/lab.js replay --batch loop-0042 --trial 'horde20|none|open|noblocks|none' [--repeat r] [--vs B2]
     node tests/arena/replay.js --settings my.json --trial T --seed 1a2b3c4d5e6f [--time-scale N] [--commit C]
 
-A replay runs ONE fight again on mbp-boss in the smoke checkout (slot 20, and 21 for the `--vs` side at the same time;
+A replay runs ONE fight again on the primary in its smoke checkout (slot 20, and 21 for the `--vs` side at the same time;
 never the loop's slots; it takes the smoke lock `loop-bulk.pid`, so a smoke and a replay never overlap) with
 `--timeline --record all`, at the result line's time scale but at most 5 (the video is real time), on this checkout's
 HEAD (pushed there). Back on the Mini in `results/replays/<id>/`: `timeline.jsonl`, `summary.txt` (the result, totals,
@@ -301,5 +314,6 @@ the biggest damage spike, time spent per activity, then second by second at the 
 `trial.json` (the replay's own line) and `replay.json` (everything, with paths); `vs/` the same for `--vs`. About 1
 minute for a short fight, 2 for one that runs the full 5 minutes. A fight is not deterministic: the replay may end
 otherwise than the original (`note` says so). The caption in the video lags up to ~1.5 s of game time; the frames are
-placed by the recording's own clock. Needs `~/builds/mc-arena-smoke/{tools,browsers}` (playwright-core and its Chromium,
-copied from ~/builds/mc-arena).
+placed by the recording's own clock. Needs `~/arena-smoke/{tools,browsers}` (playwright-core 1.66.1 with its Linux headless Chromium,
+WebGL in software) and `/usr/bin/ffmpeg` on the VM, which has no internet: fighen:~/red-arena/dl/fetch.sh gets them,
+`install-replay-tools.sh` puts them in.

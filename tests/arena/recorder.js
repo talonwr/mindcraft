@@ -27,6 +27,7 @@ export class PageRecorder {
         this.opened_at = realNow();
         await this.page.goto(`http://127.0.0.1:${viewer_port}/`);
         await this.page.waitForSelector('canvas', { timeout: 20000 });
+        if (process.platform !== 'darwin') await sleep(8000); // (fighen-vm) drawn in software, the world takes seconds to appear: before the fight, not during it
         await this.page.evaluate(() => {
             const box = document.createElement('div');
             box.id = 'arena-overlay';

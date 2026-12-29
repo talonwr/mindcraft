@@ -3,12 +3,25 @@
 Talon, 2026-12-22. RED's combat hill-climb becomes an agent-run research loop. Later (once it works here) the general
 parts move to a new repo, talonwr/agent-laboratory, so any process can be optimized the same way.
 
+## Machines (2026-12-29)
+
+The **primary** is **fighen-vm** (an LXD VM on Talon's work Linux box fighen; 14 arenas at 5x, up all day, capped at 60% of
+fighen's CPU). It is the only machine for full runs and exams, and runs smokes and replays in a separate checkout. Until
+2026-12-29 all of that was mbp-boss (Talon's dad's laptop), now retired and never contacted. The other workers
+(`workers.json`) run quick tests and mediums. Every worker's fights are merged on the Mini (`results/`), which holds the
+whole history.
+
+Fights are compared machine for machine, so nothing fought on mbp-boss is compared with fighen-vm. After the move each
+group's best runs its full again on fighen-vm (`retest_best`) before any candidate's full is judged, and candidates' fulls
+that were under way started over there. Fulls judged before keep their results (their `vs` was fought on mbp-boss too). Lines
+with no `worker` stamp are old mbp-boss fights.
+
 ## Situation groups (Talon, 2026-12-22)
 
 The suite is split into **groups** (`groups.json`, locked): melee-light-blocks (450 trials), melee-light-noblocks (450),
 melee-heavy (900), archers (900), archers-bow (900: the archer fights with a bow and arrows in RED's kit), melee-light-blocks-bow (450), melee-light-noblocks-bow (450), melee-heavy-bow (900) (the bow toggle on every ground fight, Talon 2026-12-22), flyers (336; always a bow), 5,736 in all; every trial in exactly one. **Each group is a completely separate
 climb**: its own best setup, screen (its 50 hardest trials, spread evenly over its enemy kinds), medium (its informative trials), full run (its trials x 3,
-mbp-boss), exam, candidates, filler search and statistics. A setup is tested and judged only on its own group. The
+fighen-vm), exam, candidates, filler search and statistics. A setup is tested and judged only on its own group. The
 machines are shared: the loop hands chunks to the groups by weighted round-robin, weighted toward the group whose best
 loses the most north-star points per trial. Options and pieces are shared: any option can be tried in any group.
 Combining the groups' best setups into RED's real fight code is not the lab's job (Red does it by hand, later).
@@ -39,18 +52,19 @@ Red stays above them: hires, fixes the infrastructure the lab manager reports, a
   50 per kind (the leftover to the kinds with the most trials), the hardest by the reference inside each kind. **Medium**: up to 300 of the group's trials the
   reference neither always wins nor always loses (its mean 0.1-0.9, spread over the scenarios, not the screen's), 1 fight
   each, on its own seed set (`climb-medium-1`), on any worker, machine-matched against the group's best's medium.
-  **Full run**: all the group's trials x 3, on mbp-boss only.
+  **Full run**: all the group's trials x 3, on the primary (fighen-vm) only.
 - Fights are reused: seeds depend only on the seed set, trial and repeat, so a setup with the same settings as an
   earlier one (in any group) starts with its fights; only the missing trials run.
 - The path: screen pass -> `waiting` -> medium (the best passers first, at most 4 at once) -> pass (paired mean > 0,
   weighted > 0, 95% CI lower bound > -0.04) -> `waiting-full` -> full (the best medium first, at most 2 at once).
   A slate's `mediums: [ids]` sends screened setups to a medium; `fulls: [ids]` sends them straight to a full run.
 - **Re-running the best's full** (2026-12-26): a slate with `"retest_best": true` (alone or with setups) runs the group's
-  best's settings over the full again (all its trials x 3, mbp-boss, a new batch `how: retest-best` that reuses no old
+  best's settings over the full again (all its trials x 3, on the primary, a new batch `how: retest-best` that reuses no old
   fight), ahead of every other full. When it is done its fights become the best's full (`full_batch`; the old one in
   `full_was`, the drift in the batch's `rerun` and a `best-full-rerun` event); fulls of the group that finish meanwhile
   wait and are judged against the new fights. One at a time per group. For a best whose full is older than a harness or
-  arena fix (e.g. the reference's from 2026-12-22).
+  arena fix (e.g. the reference's from 2026-12-22) or was fought on another machine (no common machine with the old
+  full: no drift is measured, `n` is 0).
 - **Re-running the best's quick baselines** (2026-12-28): `"retest_best": ["screen", "medium"]` (or `"screen"`, `"medium"`;
   `"full"` in the list = `true` above) runs the group's best's settings again on the current code for those stages: a new
   batch (`how: retest-baseline`, `status: baseline-rerun`, reusing no old fight) becomes at once the best's screen and / or
@@ -89,7 +103,7 @@ Red stays above them: hires, fixes the infrastructure the lab manager reports, a
 ## A piece's path to the loop
 
 1. Written in the agent's own git worktree of the mindcraft fork (branch `lab/<agent>`, from the newest combat-climb).
-2. `lab_smoke`: about 10 fights with the piece on, on mbp-boss in a separate checkout (arena slots 20-21, outside the
+2. `lab_smoke`: about 10 fights with the piece on, on fighen-vm in a separate checkout (arena slots 20-21, outside the
    loop's), must finish with no crash, no runner error and no golem hit.
 3. `lab_submit`: checks (harness lock untouched; option file valid; defaults off; existing files only *added to*, for
    the Tactician; the Designer's rewrite is a new version file next to the old), then Critic reviews the diff. On
@@ -110,7 +124,7 @@ through MCP tools (services/agent `pieces/channels/lab-mcp.ts`), each agent only
 | `lab_options`: every option, its range, default, origin, and how it has done | yes | yes | yes |
 | `lab_history`: recent setups, what changed, quick-test and full-run results | yes | yes | yes |
 | `lab_fights`: one setup's fights, the worst first (score, outcome, kills, health, death cause, hits taken by, worker, seed) | yes | yes | yes |
-| `lab_replay`: one fight again on mbp-boss with a timeline, a text summary, 4-8 still frames and the video (README: Replays) | yes | yes | yes |
+| `lab_replay`: one fight again on fighen-vm with a timeline, a text summary, 4-8 still frames and the video (README: Replays) | yes | yes | yes |
 | `start_test`: queue a slate for one group (`group` required) | yes | | |
 | `lab_smoke`, `lab_submit`, `lab_decline` | | yes | |
 | `lab_health` (with the exam results), `lab_pause`, `lab_resume` | | | yes |
@@ -134,13 +148,13 @@ not yet done go back to `screening`; one waiting for its full whose medium was a
 
 ## Guardrails
 
-- The exam (held-out seeds, the group's trials x 1, mbp-boss only, every other mbp-boss chunk while exams wait) runs for each group's new best and the best before it,
+- The exam (held-out seeds, the group's trials x 1, on the primary only, every other chunk there while exams wait; both sides of a pair on the same machine, so a best examined on mbp-boss is examined again on fighen-vm when the next best is) runs for each group's new best and the best before it,
   queued by the loop itself; its lines stay in `exam.jsonl` and never feed the loop's keep / revert decision (only Red or the lab manager act on it, with `lab.js revert`). Only `lab_health` shows it
   (`exam: [{batch, vs, mean, ci, wmean, at}]`; a problem when the new best's CI upper bound is below 0), and an
   `exam-done` event wakes the lab manager. The Tester never sees it (status, history, results, options, `events --no-exam`).
 - Locked files (harness, scenarios, suite, scorer, runner) change only by Red, re-locked on purpose.
 - Nothing reaches the live RED (branch `harness`) without Talon.
-- No Minecraft servers or bots on the Mini, ever. Smoke tests run on mbp-boss.
+- No Minecraft servers or bots on the Mini, ever. Smoke tests run on fighen-vm.
 - Agents work on Talon's Claude subscription (Opus for Tester, Tactician, Designer; Sonnet for the lab manager).
 
 ## What becomes agent-laboratory later
