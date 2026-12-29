@@ -411,7 +411,12 @@ function gate(w, busy = false) { // busy: a chunk runs there (memory is then the
     if (w.window && !argv['ignore-window'] && !inWindow(w.window)) return { open: false, why: `outside ${w.window}` };
     const n = S.nights[`${w.name}|${night}`];
     if (n?.tripped && w.guard?.latch) return { open: false, why: `guard tripped tonight (${n.tripped}): not restarted until tomorrow night` };
-    if (w.host_gate && !busy) { const h = hostGate(w); if (!h.open) return h; } // before a chunk only: a running chunk finishes
+    // before a chunk; with host_gate.while_running also during one (2026-12-28: the forge builder's simulators took mbp-boss
+    // from load 12 to 900 minutes into full chunks; fights died in seconds): two closed reads in a row hand the chunk back
+    if (w.host_gate && (!busy || w.host_gate.while_running)) {
+        const h = hostGate(w); w.host_closed = h.open ? 0 : (w.host_closed ?? 0) + 1;
+        if (!h.open && (!busy || w.host_closed >= 2)) return h;
+    }
     try {
         if (w.gate === 'idle') {
             const out = sh(w, `ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; pmset -g batt | head -1; memory_pressure | tail -1`, { timeout: 20000 });
@@ -642,10 +647,23 @@ function covered(owner, stage, workers, g = null) {
         const retry = !miss.some(id => gaps.has(id)), key = retry ? `${gk}|retry` : gk;
         if (O.gaveup[key]) continue;
         if (mine.some(x => x.status === 'extra-running')) { ok = false; continue; } // this group's own: the rest after it
-        if (mine.filter(x => !!x.retry === retry).length >= 2) { O.gaveup[key] = true; log(`${owner}: ${miss.length} ${stage} trials${g ? ` of ${g}` : ''} still ${retry ? 'invalid' : 'missing'} on ${wn} after 2 ${retry ? 'retries' : 'extras'}: compared without them`); continue; }
+        if (mine.filter(x => x.status !== 'extra-failed' && !!x.retry === retry).length >= 2) { O.gaveup[key] = true; log(`${owner}: ${miss.length} ${stage} trials${g ? ` of ${g}` : ''} still ${retry ? 'invalid' : 'missing'} on ${wn} after 2 ${retry ? 'retries' : 'extras'}: compared without them`); continue; }
         makeExtra(owner, stage, wn, miss, g, retry); ok = false;
     }
     return ok;
+}
+// (2026-12-28) an extra pinned to a worker that is gone (removed / disabled in workers.json) or unreachable for
+// --extra-timeout-min (30) never runs, and screens / mediums of its group waited on it forever (16 baseline extras on
+// mbp14 and dell-server held archers, archers-bow, melee-heavy and flyers). Such an extra is marked extra-failed (it no
+// longer counts as pending nor towards the 2 extras per worker), and covered() skips those workers until they are back.
+const downFor = (wn) => { const w = live.find(x => x.name === wn), t = S.unreachable?.[wn]; return !w ? Infinity : t ? Date.now() - t : 0; }; // S.unreachable: since when (kept across restarts)
+const stranded = (wn) => downFor(wn) >= (argv['extra-timeout-min'] ?? 30) * 60000;
+function failStranded() {
+    for (const X of Object.values(S.batches)) {
+        if (!X.extra_of || X.exam_of || X.status !== 'extra-running' || !stranded(X.only)) continue;
+        X.status = 'extra-failed'; X.failed = { at: now(), why: `${X.only} ${downFor(X.only) === Infinity ? 'not a worker of this run' : 'unreachable'}` };
+        ledger({ event: 'extra-failed', batch: X.id, of: X.extra_of, worker: X.only, why: X.failed.why }); log(`${X.id}: failed (${X.failed.why}); ${X.extra_of}'s fights there are compared without it`);
+    }
 }
 // the group's incumbent; its medium is its screen batch's (loop-0000 for the reference; a new incumbent's own batch),
 // unless a re-run of its medium baseline set medium_batch (retest_baseline, 2026-12-28)
@@ -1382,6 +1400,7 @@ while (!stopping) {
             const cur = running.get(w.name);
             const g = gate(w, !!cur); gates[w.name] = g;
             const up = g.why !== 'unreachable';
+            S.unreachable ??= {}; if (up) delete S.unreachable[w.name]; else S.unreachable[w.name] ??= Date.now();
             if (up && w.pending_push) { try { pushCode(w); w.pending_push = false; stopWorker(w, 'first contact'); } catch (e) { g.open = false; g.why = 'push failed'; } }
             if (cur) {
                 const alive = up && (() => { try { return bulkAlive(w); } catch { return null; } })();
@@ -1409,13 +1428,15 @@ while (!stopping) {
             for (const st of Object.values(S.batches[b].stages)) for (const c of st.chunks) if (c.state === 'done') c.merged = true;
         }
         // each group's incumbent: its screen on every worker, its full on the fulls workers (extras for what is missing)
+        failStranded();
+        const reachable = live.filter(w => !stranded(w.name)).map(w => w.name); // (a worker down for long: no extras pinned to it)
         for (const g of GROUP_NAMES) {
             const I = S.batches[incG(g).screen_batch];
-            if (I && !['screen-queued', 'screening'].includes(I.status)) covered(I.id, 'screen', live.map(w => w.name), g);
+            if (I && !['screen-queued', 'screening'].includes(I.status)) covered(I.id, 'screen', reachable, g);
             if (FULL_W.length) covered(incG(g).full_batch, 'full', FULL_W, g);
             // its medium on every worker too, while a medium of the group is wanted (waiting, queued or running)
             const IM = S.batches[incOf('medium', g)];
-            if (IM && GR[g].medium.length && !['screen-queued', 'screening'].includes(IM.status) && inFlight(['waiting', 'medium-queued', 'medium-running'], g).length) covered(IM.id, 'medium', live.map(w => w.name), g);
+            if (IM && GR[g].medium.length && !['screen-queued', 'screening'].includes(IM.status) && inFlight(['waiting', 'medium-queued', 'medium-running'], g).length) covered(IM.id, 'medium', reachable, g);
             rebaselineDone(g);
         }
         for (const B of Object.values(S.batches)) {
