@@ -1549,6 +1549,9 @@ while (!stopping) {
         if ((S.bad_stages ?? 0) >= 3) finish('3 stages in a row failed');
         // new work, then hand it out
         takeRequests(); takeSlates(); slatesDone(); liftIdle();
+        // (2026-12-29) again here: a worker whose chunk ended in this very tick gets its workers.json change now. Applied only
+        // at the top of a tick, a busy worker got its next chunk first and the change never landed (fighen-mac, 20 min)
+        reloadWorkers(live);
         const holding = reloadCheck(); // new code waiting: no new chunks until the running ones end
         const free = holding ? [] : live.filter(w => !running.has(w.name) && gates[w.name]?.open);
         topUp(free.filter(w => w.prefer !== 'full').length + (inFlight(['full-queued', 'full-running']).length ? 0 : free.filter(w => w.prefer === 'full').length));
