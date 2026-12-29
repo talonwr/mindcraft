@@ -31,7 +31,7 @@ while alive "$HOME_DIR/server.pid" || alive "$HOME_DIR/loop-bulk.pid"; do
   if [ -z "$why" ] && [ "${GUARD_IDLE:-0}" = 1 ]; then
     pmset -g batt | head -1 | grep -q 'AC Power' || why="on battery"
     i=$(idle_s)
-    [ -z "$why" ] && [ -n "$i" ] && [ -n "$LAST_IDLE" ] && [ "$i" -lt "$LAST_IDLE" ] && why="in use (input ${i}s ago)"
+    [ "${GUARD_INPUT:-1}" != 0 ] && [ -z "$why" ] && [ -n "$i" ] && [ -n "$LAST_IDLE" ] && [ "$i" -lt "$LAST_IDLE" ] && why="in use (input ${i}s ago)"
     LAST_IDLE=$i
   fi
   if alive "$HOME_DIR/loop-bulk.pid"; then NOBULK_SINCE=$now

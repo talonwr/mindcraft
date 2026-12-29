@@ -421,12 +421,13 @@ function gate(w, busy = false) { // busy: a chunk runs there (memory is then the
         if (!h.open && (!busy || w.host_closed >= 2)) return { ...h, host: true };
     }
     try {
-        if (w.gate === 'idle') {
+        // 'ac' (Talon 2026-12-29: fighen-mac runs all day under the CPU cap): like 'idle' without the no-input rule
+        if (w.gate === 'idle' || w.gate === 'ac') {
             const out = sh(w, `ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; pmset -g batt | head -1; memory_pressure | tail -1`, { timeout: 20000 });
             const [idle, batt, mem] = out.split('\n');
             const why = [];
             if (!/AC Power/.test(batt)) why.push('on battery');
-            if (!(Number(idle) > (w.min_idle_s ?? 600))) why.push(`in use (idle ${idle}s)`);
+            if (w.gate === 'idle' && !(Number(idle) > (w.min_idle_s ?? 600))) why.push(`in use (idle ${idle}s)`);
             const free = Number((/(\d+)%/.exec(mem) || [])[1]);
             if (!(free >= (w.min_free_pct ?? 40))) why.push(`memory free ${free}%`);
             return { open: !why.length, why: why.join(', ') };
@@ -471,7 +472,8 @@ function guardEnv(w) {
     if (g.min_free_pct) e.push(`GUARD_MIN_FREE=${g.min_free_pct}`);
     if (g.swap_mb) { e.push(`GUARD_SWAP_MB=${g.swap_mb}`); const b = S.nights[`${w.name}|${nightKey()}`]?.swap_base; if (b !== undefined) e.push(`GUARD_SWAP_BASE_MB=${Math.round(b)}`); }
     if (w.window && !argv['ignore-window']) e.push(`GUARD_UNTIL=${windowEnd(w.window)}`);
-    if (w.gate === 'idle') e.push('GUARD_IDLE=1');
+    if (w.gate === 'idle' || w.gate === 'ac') e.push('GUARD_IDLE=1');
+    if (w.gate === 'ac') e.push('GUARD_INPUT=0');
     e.push(`GUARD_IDLE_MIN=${g.idle_min ?? 15}`);
     return e.join(' ');
 }
