@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// (lab) Replays ONE fight so an agent can see why RED lost it: runs the trial again on mbp-boss in the smoke checkout
-// (~/builds/mc-arena-smoke, arena slot 20; 21 for the --vs side), with run.js --timeline and --record, then pulls back
+// (lab) Replays ONE fight so an agent can see why RED lost it: runs the trial again on the primary in its smoke checkout
+// (smokebox.js; fighen-vm:~/arena-smoke since 2026-12-29, arena slot 20; 21 for the --vs side), with run.js --timeline and --record, then pulls back
 // to results/replays/<id>/ on the Mini: timeline.jsonl, summary.txt, 4-8 PNG frames at the key moments, the MP4, and
 // replay.json (what was run, every path). Prints one JSON object (lab.js style; {"error"} and exit 1 on an error).
 //
@@ -18,12 +18,11 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSy
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { trials, seedOf } from './suite.js';
+import { smokeBox } from './smokebox.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, '../..');
 const RES = process.env.LAB_RESULTS ? path.resolve(process.env.LAB_RESULTS) : path.join(here, 'results');
-const SMOKE = { home: 'builds/mc-arena-smoke', dir: 'builds/mc-arena-smoke/mindcraft', slots: [20, 21], heap: '2G' };
-const NODE = '/opt/homebrew/opt/node@22/bin/node'; // on mbp-boss
 const FFMPEG = process.env.ARENA_FFMPEG ?? '/opt/homebrew/bin/ffmpeg'; // on the Mini
 const MAX_SCALE = 5;
 
@@ -144,11 +143,11 @@ function parseArgs() {
     }
 }
 const opt = (k) => argv[k] === undefined || argv[k] === true ? null : String(argv[k]);
-const smokeHost = () => readJSON(path.join(here, 'workers.json'), { workers: [] }).workers.find(w => w.primary && !w.disabled)?.ssh ?? fail('no primary worker: mbp-boss was retired (Talon, 2026-12-29) and the lab has no new home yet');
+const box = () => { const b = smokeBox(); if (b.error) fail(b.error); if (b.replay !== true) fail(`replays do not work on ${b.name}: ${b.replay}`); return b; };
 function rsh(cmd, { timeout = 120000, input, ok = false } = {}) {
-    const full = `export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; export ARENA_HOME="$HOME/${SMOKE.home}"; export ARENA_HEAP=${SMOKE.heap}; ${cmd}`;
-    const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', smokeHost(), full], { encoding: 'utf8', timeout, input, maxBuffer: 256 * 1024 * 1024 });
-    if (r.status !== 0 && !ok) fail(`mbp-boss: ${cmd.slice(0, 80)}: ${(r.stderr || '').trim().slice(-400) || r.error || `exit ${r.status}`}`);
+    const b = box(), full = `${b.exports} ${cmd}`;
+    const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', b.ssh, full], { encoding: 'utf8', timeout, input, maxBuffer: 256 * 1024 * 1024 });
+    if (r.status !== 0 && !ok) fail(`${b.name}: ${cmd.slice(0, 80)}: ${(r.stderr || '').trim().slice(-400) || r.error || `exit ${r.status}`}`);
     return (r.stdout || '').trim();
 }
 const state = () => readJSON(path.join(RES, 'loop', 'state.json'), null);
@@ -164,7 +163,7 @@ function linesOfBatch(b) { const S = state(), own = (x) => [x, ...(S?.batches?.[
 
 async function main() {
     parseArgs();
-    const t_start = Date.now();
+    const t_start = Date.now(), SMOKE = box(), NODE = SMOKE.node;
     const trial_id = opt('trial') ?? fail('--trial is required');
     const trial = trials().find(t => t.trial_id === trial_id) ?? fail(`no trial ${trial_id} in the suite`);
     const batch = opt('batch'), settingsFile = opt('settings');
@@ -194,12 +193,12 @@ async function main() {
     try { const dir = path.join(RES, 'replays'); for (const d of existsSync(dir) ? readdirSync(dir) : []) { const p = path.join(dir, d); if (Date.now() - statSync(p).mtimeMs > 3 * 86400000) rmSync(p, { recursive: true, force: true }); } } catch {}
     const local = path.join(RES, 'replays', id);
 
-    // ---- mbp-boss: the smoke checkout, free, on this commit
+    // ---- the primary: the smoke checkout, free, on this commit
     const ready = rsh(`cd ${SMOKE.dir} 2>/dev/null && [ -d node_modules ] && [ -f "$ARENA_HOME/server/server.jar" ] && [ -d "$ARENA_HOME/tools/node_modules/playwright-core" ] && [ -d "$ARENA_HOME/browsers" ] && echo ready || echo missing`);
-    if (ready !== 'ready') fail(`~/${SMOKE.dir} is not set up on mbp-boss (checkout + node_modules + server + tools/playwright-core + browsers)`);
-    if (rsh(`[ -f "$ARENA_HOME/loop-bulk.pid" ] && kill -0 $(cat "$ARENA_HOME/loop-bulk.pid") 2>/dev/null && echo busy || echo free`) === 'busy') fail('the smoke checkout is busy (a smoke or another replay is running on mbp-boss): try again in a few minutes');
+    if (ready !== 'ready') fail(`~/${SMOKE.dir} is not set up on ${SMOKE.name} (checkout + node_modules + server + tools/playwright-core + browsers)`);
+    if (rsh(`[ -f "$ARENA_HOME/loop-bulk.pid" ] && kill -0 $(cat "$ARENA_HOME/loop-bulk.pid") 2>/dev/null && echo busy || echo free`) === 'busy') fail(`the smoke checkout is busy (a smoke or another replay is running on ${SMOKE.name}): try again in a few minutes`);
     mkdirSync(local, { recursive: true });
-    execFileSync('git', ['push', '-q', '-f', `${smokeHost()}:${SMOKE.dir}`, `${commit}:refs/heads/lab-replay`], { cwd: repo, stdio: 'pipe' });
+    execFileSync('git', ['push', '-q', '-f', `${SMOKE.ssh}:${SMOKE.dir}`, `${commit}:refs/heads/lab-replay`], { cwd: repo, stdio: 'pipe' });
     rsh(`cd ${SMOKE.dir} && git checkout -q -- tests/arena/harness.lock 2>/dev/null; git checkout -q --detach ${commit}`);
     const runs = sides.map((s, i) => {
         const rid = `replay-${id}${i ? '-vs' : ''}`.replace(/[^\w.-]/g, '_');
@@ -225,7 +224,7 @@ async function main() {
     const result = { ok: false, id, dir: local, trial_id, seed, repeat: rep, time_scale: scale, commit: commit.slice(0, 10), batch: batch ?? null, settings_file: settingsFile ?? null, original: line ? pick(line) : null, sides: [] };
     for (const [i, r] of runs.entries()) {
         const sub = i ? path.join(local, 'vs') : local; mkdirSync(sub, { recursive: true });
-        const pull = (f, to) => spawnSync('scp', ['-q', '-o', 'BatchMode=yes', `${smokeHost()}:${SMOKE.dir}/${r.rel}/${f}`, to], { timeout: 180000 }).status === 0;
+        const pull = (f, to) => spawnSync('scp', ['-q', '-o', 'BatchMode=yes', `${SMOKE.ssh}:${SMOKE.dir}/${r.rel}/${f}`, to], { timeout: 180000 }).status === 0;
         const side = { name: r.name, slot: r.slot, dir: sub };
         if (pull('timeline.jsonl', path.join(sub, 'timeline.jsonl'))) side.timeline = path.join(sub, 'timeline.jsonl');
         pull('trials.jsonl', path.join(sub, 'trial.json'));

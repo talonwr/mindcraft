@@ -21,7 +21,7 @@ export class PageRecorder {
         const { chromium } = require('playwright-core');
         this.dir = path.join(work_dir, 'raw');
         mkdirSync(this.dir, { recursive: true });
-        this.browser = await chromium.launch({ headless: true, args: ['--use-angle=metal', '--ignore-gpu-blocklist', '--enable-webgl'] });
+        this.browser = await chromium.launch({ headless: true, args: [process.platform === 'darwin' ? '--use-angle=metal' : '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl'] }); // (fighen-vm has no GPU: WebGL in software)
         this.context = await this.browser.newContext({ viewport: SIZE, recordVideo: { dir: this.dir, size: SIZE } });
         this.page = await this.context.newPage();
         this.opened_at = realNow();

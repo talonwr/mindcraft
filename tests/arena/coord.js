@@ -39,7 +39,10 @@ argv['time-scale'] ??= Number(JSON.parse(readFileSync(path.join(here, 'workers.j
 const CFG = JSON.parse(readFileSync(path.join(here, 'workers.json'), 'utf8'));
 let WORKERS = CFG.workers.filter(w => !w.disabled && w.coord !== false); // (loop) coord: false = loop.js only (night windows, guards)
 if (argv['only-workers']) WORKERS = WORKERS.filter(w => argv['only-workers'].split(',').includes(w.name));
-const PRIMARY = CFG.workers.find(w => w.primary);
+const PRIMARY = CFG.workers.find(w => w.primary && !w.disabled);
+// (2026-12-29) coord.js kept its results on mbp-boss, retired since; the reference batch it was for is complete and lives in
+// the Mini's results/reference. The workers of today are the loop's (coord: false).
+if (!PRIMARY || !WORKERS.includes(PRIMARY)) { console.log('coord.js: no primary worker for it in workers.json (mbp-boss retired 2026-12-29; the loop, loop.js, runs the fights now)'); process.exit(1); }
 const log = (...a) => console.log(new Date().toLocaleTimeString('en-US', { timeZone: 'America/Phoenix' }), ...a);
 const PATHX = 'export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH;'; // non-login SSH has no node on PATH
 // (phase 2b) the node the worker's node_modules were built for: on mbp-boss node@22 (gl / canvas are ABI 127;

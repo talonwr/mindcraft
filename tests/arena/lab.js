@@ -13,7 +13,7 @@
 // (groups, Talon 2026-12-22) every climb is per situation group (groups.json, loop.js): status, history, results,
 // options, fights, replay, health and smoke take --group G (one group); status, history and options without it give a
 // short per-group summary. A batch belongs to one group and is judged only on that group's trials.
-//   smoke --worktree <dir> [--settings f] [--fights 10] [--trials id,id]   ~10 real fights on mbp-boss (~/builds/mc-arena-smoke)
+//   smoke --worktree <dir> [--settings f] [--fights 10] [--trials id,id]   ~10 real fights on the primary, in its smoke checkout (smokebox.js)
 //   submit --worktree <dir> --agent tactician|designer --summary "..."   (checks only; --base <ref> checks against another base than origin/combat-climb)
 //   merge --worktree <dir> --agent <name> [--dry]       rebase onto origin/combat-climb, check again, push to combat-climb
 //   reject --agent <name> --reason "..." | decline --agent <name> --reason "..."
@@ -29,6 +29,7 @@ import os from 'os';
 import { fileURLToPath } from 'url';
 import { trials, seedOf, validateBatch, allOptions, loadOptions, withOptionDefaults, LOCKED, SUITE, GROUPS, groupNames, groupOf } from './suite.js';
 import { trialScore, trialScores, NORTH } from './score.js';
+import { smokeBox } from './smokebox.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, '../..');
@@ -39,10 +40,10 @@ const LAB_FILE = path.join(LOOP, 'lab.json'), STOP_FILE = path.join(LOOP, 'stop'
 const LOOP_LOG = process.env.LAB_LOOP_LOG ?? path.join(os.homedir(), 'Library/Logs/red-arena-loop.log');
 const SCREEN_SEED_SET = 'climb-screen-1', MEDIUM_SEED_SET = 'climb-medium-1', FULL_SEED_SET = 'reference';
 const STAGES = ['screen', 'medium', 'full'];
-const PRIMARY_NAME = 'mbp-boss';
+const LEGACY_WORKER = 'mbp-boss'; // a line with no worker stamp was fought there (loop.js), never on today's primary
 const BASE_BRANCH = 'combat-climb';
 const NODE = process.env.LAB_NODE ?? '/opt/homebrew/opt/node@22/bin/node';
-const SMOKE = { home: '~/builds/mc-arena-smoke', dir: 'builds/mc-arena-smoke/mindcraft', first_slot: 20, max_arenas: 2, time_scale: 10, wait_min: 25, heap: '2G' };
+const SMOKE_WAIT_MIN = 25;
 const AGENTS = ['tester', 'tactician', 'designer', 'lab-manager'];
 const IDEAS = ['tactician', 'designer'];
 
@@ -92,6 +93,7 @@ function withLabLock(fn) {
 const updateLab = (fn) => withLabLock(() => { const L = LAB(); const r = fn(L); saveLab(L); return r; });
 const event = (o) => { mkdirSync(LOOP, { recursive: true }); appendFileSync(EVENTS, JSON.stringify({ at: now(), ...o }) + '\n'); };
 const WORKERS = () => readJSON(path.join(here, 'workers.json'), { workers: [] });
+const fullsOn = () => WORKERS().workers.filter(w => w.fulls && !w.disabled).map(w => w.name).join(', ') || 'no worker';
 const logTime = (l) => { const t = Date.parse(String(l ?? '').slice(0, 20).replace(',', '')); return Number.isFinite(t) ? t : null; }; // the loop's log: "12/22/2026, 10:50:22 ..." (Phoenix, this Mac's zone)
 const r4 = (x) => x === null || x === undefined || !Number.isFinite(x) ? null : +x.toFixed(4);
 const getp = (o, p) => (Array.isArray(p) ? p : p.split('.')).reduce((x, k) => x?.[k], o);
@@ -101,7 +103,7 @@ const setp = (o, p, v) => { const k = p.split('.'); let x = o; for (const s of k
 const NS = NORTH();
 const REF = NS.difficulty_weighting.reference_batch, MINW = NS.difficulty_weighting.min_weight;
 const trialsFile = (b) => path.join(RES, b, 'trials.jsonl');
-const workerOf = (l) => l.worker ?? PRIMARY_NAME;
+const workerOf = (l) => l.worker ?? LEGACY_WORKER;
 const lineKey = (l) => `${l.trial_id}|${l.seed}|${l.repeat}`;
 let _ref = null;
 const refScores = () => _ref ??= trialScores(readLines(trialsFile(REF)), NS);
@@ -246,7 +248,7 @@ C.status = () => {
     const inc = incOf(S, g), IB = S.batches[inc.id], G = S.groups[g], ss = seedSets(S, g);
     out({ group: g, about: aboutOf(g), standing: groupSummary(S, g),
         incumbent: { id: inc.id, since: inc.since, was: inc.was ?? null, screen_batch: inc.screen_batch, medium_batch: incMedium(S, g), full_batch: inc.full_batch, settings: inc.settings, full: IB?.full ?? null, medium: IB?.medium ?? null, screen: IB?.screen ?? null },
-        stages: { screen: `${(G.screen_ids ?? []).length} trials x 1 (${SCREEN_SEED_SET}): the group's hardest, spread over its enemy kinds${/\+floor/.test(G.screen_pick ?? '') ? ` (skipping trials the reference scores under ${(G.screen_pick.split('+floor')[1])})` : ''}`, medium: `${(G.medium_ids ?? []).length} trials x 1 (${S.medium_seed_set ?? MEDIUM_SEED_SET})`, full: `${ss.full_ids.length} trials x ${S.test ? 1 : SUITE.repeats} (${FULL_SEED_SET}, mbp-boss only)` },
+        stages: { screen: `${(G.screen_ids ?? []).length} trials x 1 (${SCREEN_SEED_SET}): the group's hardest, spread over its enemy kinds${/\+floor/.test(G.screen_pick ?? '') ? ` (skipping trials the reference scores under ${(G.screen_pick.split('+floor')[1])})` : ''}`, medium: `${(G.medium_ids ?? []).length} trials x 1 (${S.medium_seed_set ?? MEDIUM_SEED_SET})`, full: `${ss.full_ids.length} trials x ${S.test ? 1 : SUITE.repeats} (${FULL_SEED_SET}, ${fullsOn()} only)` },
         filler_search: { sigma: G.opt?.sigma ?? null },
         queue: { screen: q(['screen-queued', 'screening'], 'screen'), medium: q(['medium-queued', 'medium-running'], 'medium'), full: q(['full-queued', 'full-running'], 'full'),
             waiting_for_medium: Object.values(S.batches).filter(B => B.status === 'waiting' && inG(B)).map(B => B.id), waiting_for_full: Object.values(S.batches).filter(B => B.status === 'waiting-full' && inG(B)).map(B => B.id),
@@ -404,7 +406,7 @@ C['start-test'] = () => {
         else if (!['screen-queued', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running'].includes(B.status)) problems.push(`cancel: ${b}: not queued, waiting, in a medium or in a full run (${B.status})`);
         else cancel.push(b);
     }
-    // (2026-12-26) retest_best: true re-runs the group's best's full (all its trials x 3, mbp-boss, ahead of every other
+    // (2026-12-26) retest_best: true re-runs the group's best's full (all its trials x 3, on the fulls worker, ahead of every other
     // full); when it is done its fights are the best's full that every later full is judged against (fulls of the group
     // finishing meanwhile wait for it). For a best whose full is old (an older harness / arena) or "reference".
     // (2026-12-28) retest_best may name stages: true = ["full"] (as before); "screen" / "medium" / "full" or a list of them.
@@ -465,11 +467,11 @@ function wtSuite(wt, js) {
     if (r.status !== 0) fail(`worktree suite.js: ${(r.stderr || '').trim().split('\n').slice(-3).join(' ')}`);
     return JSON.parse(r.stdout);
 }
-function smokeHost() { const p = WORKERS().workers.find(w => w.primary && !w.disabled); if (!p) throw new LabError('no primary worker: mbp-boss was retired (Talon, 2026-12-29) and the lab has no new home yet; smokes, replays and fulls wait for Red'); return p.ssh; }
+const box = () => { const b = smokeBox(); if (b.error) fail(b.error); return b; };
 function rsh(cmd, { timeout = 120000, input, ok = false } = {}) {
-    const full = `export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; export ARENA_HOME="$HOME/${SMOKE.home.replace(/^~\//, '')}"; export ARENA_HEAP=${SMOKE.heap}; ${cmd}`;
-    const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', smokeHost(), full], { encoding: 'utf8', timeout, input, maxBuffer: 256 * 1024 * 1024 });
-    if (r.status !== 0 && !ok) throw new LabError(`mbp-boss: ${cmd.slice(0, 80)}: ${(r.stderr || '').trim().slice(-400) || r.error || `exit ${r.status}`}`);
+    const b = box(), full = `${b.exports} ${cmd}`;
+    const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', b.ssh, full], { encoding: 'utf8', timeout, input, maxBuffer: 256 * 1024 * 1024 });
+    if (r.status !== 0 && !ok) throw new LabError(`${b.name}: ${cmd.slice(0, 80)}: ${(r.stderr || '').trim().slice(-400) || r.error || `exit ${r.status}`}`);
     return (r.stdout || '').trim();
 }
 /** The options a worktree adds against origin/combat-climb (the merge base): [{path, schema, default, origin}] */
@@ -511,16 +513,16 @@ C.smoke = async () => {
     if (argv.trials && argv.trials !== true) ids = String(argv.trials).split(',');
     else { const sl = (groupArg() && S.groups?.[groupArg()]?.screen_ids) || S.screen_ids || []; ids = [...new Set([...Array(Math.min(n, sl.length)).keys()].map(i => sl[Math.floor(i * sl.length / Math.min(n, sl.length))]))]; }
     const known = new Set(trials().map(t => t.trial_id)); const bad = ids.filter(x => !known.has(x)); if (bad.length) fail(`unknown trials: ${bad.join(', ')}`);
-    const arenas = Math.min(SMOKE.max_arenas, ids.length);
+    const SMOKE = box(), arenas = Math.min(SMOKE.arenas, ids.length);
     // the separate checkout, set up once (README: Smoke tests)
     const ready = rsh(`cd ${SMOKE.dir} 2>/dev/null && [ -d node_modules ] && [ -f "$ARENA_HOME/server/server.jar" ] && echo ready || echo missing`);
-    if (ready !== 'ready') fail(`~/${SMOKE.dir} is not set up on mbp-boss (checkout + node_modules + $ARENA_HOME/server)`);
-    if (rsh(`[ -f "$ARENA_HOME/loop-bulk.pid" ] && kill -0 $(cat "$ARENA_HOME/loop-bulk.pid") 2>/dev/null && echo busy || echo free`) === 'busy') fail('a smoke is already running on mbp-boss');
-    execFileSync('git', ['push', '-q', '-f', `${smokeHost()}:${SMOKE.dir}`, `${commit}:refs/heads/lab-smoke`], { cwd: wt, stdio: 'pipe' });
+    if (ready !== 'ready') fail(`~/${SMOKE.dir} is not set up on ${SMOKE.name} (checkout + node_modules + $ARENA_HOME/server)`);
+    if (rsh(`[ -f "$ARENA_HOME/loop-bulk.pid" ] && kill -0 $(cat "$ARENA_HOME/loop-bulk.pid") 2>/dev/null && echo busy || echo free`) === 'busy') fail(`a smoke or a replay is already running on ${SMOKE.name}`);
+    execFileSync('git', ['push', '-q', '-f', `${SMOKE.ssh}:${SMOKE.dir}`, `${commit}:refs/heads/lab-smoke`], { cwd: wt, stdio: 'pipe' });
     rsh(`cd ${SMOKE.dir} && git checkout -q -- tests/arena/harness.lock 2>/dev/null; git checkout -q --detach ${commit} && git rev-parse HEAD`);
     rsh(`cat > ${SMOKE.dir}/tests/arena/batches/${id}.json`, { input: JSON.stringify(doc, null, 1) });
     const rel = `tests/arena/results/${id}`;
-    const bulk = `${NODE} "$PWD/tests/arena/bulk.js" --batch ${id} --stage screen --only ${ids.map(x => `'${x}'`).join(',')} --workers ${arenas} --first-slot ${SMOKE.first_slot} --time-scale ${SMOKE.time_scale} --seed-set ${SCREEN_SEED_SET} --plan-size ${ids.length} --kind test`;
+    const bulk = `${SMOKE.node} "$PWD/tests/arena/bulk.js" --batch ${id} --stage screen --only ${ids.map(x => `'${x}'`).join(',')} --workers ${arenas} --first-slot ${SMOKE.slots[0]} --time-scale ${SMOKE.time_scale} --seed-set ${SCREEN_SEED_SET} --plan-size ${ids.length} --kind test`;
     const t0 = Date.now();
     let timedOut = false, startErr = null;
     try {
@@ -530,7 +532,7 @@ C.smoke = async () => {
             await new Promise(r => setTimeout(r, 15000));
             const alive = rsh(`[ -f "$ARENA_HOME/loop-bulk.pid" ] && kill -0 $(cat "$ARENA_HOME/loop-bulk.pid") 2>/dev/null && echo yes || echo no`, { ok: true, timeout: 30000 });
             if (alive === 'no') break;
-            if (Date.now() - t0 > SMOKE.wait_min * 60000) { timedOut = true; break; }
+            if (Date.now() - t0 > SMOKE_WAIT_MIN * 60000) { timedOut = true; break; }
         }
     } catch (e) { startErr = e.message; }
     const get = (cmd) => { try { return rsh(cmd, { ok: true, timeout: 120000 }); } catch { return ''; } };
@@ -680,7 +682,9 @@ C.health = () => {
     });
     details.loop_view_at = lw.at;
     for (const w of details.workers) if (!w.reachable && w.loop_gate) problems.push(`${w.name}: unreachable but the loop counts it open`);
-    if (!details.workers.find(w => w.name === PRIMARY_NAME)?.reachable) problems.push(`${PRIMARY_NAME} (the primary) unreachable`);
+    const prim = W.workers.find(w => w.primary && !w.disabled)?.name;
+    if (!prim) problems.push('no enabled primary worker in workers.json');
+    else if (!details.workers.find(w => w.name === prim)?.reachable) problems.push(`${prim} (the primary) unreachable`);
     // rate
     details.rate_last_hour = S.rate_last_hour ?? null;
     if (!S.stopped && (S.rate_last_hour ?? 0) < 100) problems.push(`fight rate ${S.rate_last_hour}/h in the last hour`);
@@ -707,7 +711,7 @@ C.health = () => {
     // machine offsets: the incumbent's screen + extras, per worker, on the trials every worker ran (a group's best with --group; else the first group's)
     const inc = incOf(S, gh ?? groupNamesOf(S)[0] ?? null).screen_batch, ls = linesOf(S, inc), byW = {};
     for (const l of ls) { const s = trialScore(l, NS); if (s === null) continue; ((byW[workerOf(l)] ??= {})[lineKey(l)] ??= []).push(s); }
-    const ws = Object.keys(byW);
+    const ws = Object.keys(byW).filter(w => names.includes(w)); // (today's workers; a retired one's old fights stay out)
     const common = ws.length ? Object.keys(byW[ws[0]]).filter(k => ws.every(w => byW[w][k])) : [];
     const mean = (w) => common.length ? common.reduce((a, k) => a + byW[w][k].reduce((x, y) => x + y, 0) / byW[w][k].length, 0) / common.length : null;
     details.machine_offsets = { batch: inc, extras: S.batches[inc]?.extras ?? [], common_fights: common.length, mean: Object.fromEntries(ws.map(w => [w, r4(mean(w))])) };
@@ -824,7 +828,7 @@ C.events = () => {
 
 // ---------------- (lab replay) a batch's fights, and replaying one (replay.js) ----------------
 //   fights --batch B [--trial T] [--worst 20]    that batch's fights from trials.jsonl (+ its extras), the worst first
-//   replay --batch B --trial T [--repeat r] [--seed S] [--vs B2] [--time-scale N]   one fight again on mbp-boss, with a
+//   replay --batch B --trial T [--repeat r] [--seed S] [--vs B2] [--time-scale N]   one fight again on the primary, with a
 //          timeline, a text summary, still frames and the video (results/replays/<id>/)
 C.fights = () => {
     const b = need('batch'), S = readJSON(STATE_FILE, null);
@@ -880,14 +884,17 @@ C.bests = () => {
         const inc = incOf(S, g), B = S.batches[inc.id], ss = seedSets(S, g);
         const own = fullScoreOf(S, inc.full_batch, g);
         let vsRef = null;
-        if (inc.full_batch !== REF) { const p = pairedTrials(S, inc.full_batch, REF, ss.full); const s = summarize(p, [...p.keys()]); vsRef = { n: s.n, mean_diff: s.mean_diff, ci95: s.ci95, weighted_diff: s.weighted_diff, score: s.score, reference_score: s.vs_score }; }
+        // machine for machine: the best's full that shares a machine with the reference's (the newest one that does; after the
+        // fulls moved to fighen-vm, 2026-12-29, that is the one from mbp-boss)
+        const vsFull = [inc.full_batch, ...(inc.full_was ?? []).slice().reverse()].map(b => [b, b === REF ? 0 : pairedTrials(S, b, REF, ss.full).size]).find(([, n]) => n >= groupIds(g).length * 0.8)?.[0] ?? inc.full_batch;
+        if (vsFull !== REF) { const p = pairedTrials(S, vsFull, REF, ss.full); const s = summarize(p, [...p.keys()]); vsRef = { full: vsFull, n: s.n, mean_diff: s.mean_diff, ci95: s.ci95, weighted_diff: s.weighted_diff, score: s.score, reference_score: s.vs_score }; }
         return { group: g, about: aboutOf(g), trials: groupIds(g).length, best: inc.id, since: inc.since, was: inc.was ?? null,
             full_score: { mean: own.mean, weighted: own.weighted, trials: own.trials, fights: own.fights },
             vs_reference: vsRef ?? (inc.id === REF ? 'the reference itself' : null),
             promoted_by: B?.full ? { vs: B.full.vs, mean_diff: B.full.mean, ci95: B.full.ci, weighted_diff: B.full.wmean, n: B.full.n } : null,
             changes_from_reference: diffs(withOptionDefaults(ref), withOptionDefaults(inc.settings)), settings: inc.settings };
     });
-    out({ note: 'each group\'s best setup, judged only on its own trials (full runs, mbp-boss, seed set reference); combining them into RED\'s fight code is done by hand', groups });
+    out({ note: 'each group\'s best setup, judged only on its own trials (full runs on the fulls worker, seed set reference; vs_reference on the machine both ran on); combining them into RED\'s fight code is done by hand', groups });
 };
 
 // ---------------- main ----------------
