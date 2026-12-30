@@ -258,6 +258,9 @@ coordinate cursor, seen list) and the same statistics and rules over its own tri
 pairing allows: seeds depend only on seed set + trial + repeat, so `B.reuse` (batches with the same settings, defaults
 filled in; not for a `retest`) counts their lines (and their extras') as B's and a stage's chunks hold only the missing
 trials. The first incumbent (`loop-0000` screen, `reference` full) serves every group; its extras carry `xgroup`.
+Until `--fulls-first-until` (default 2027-01-01 06:48Z, the loop's 240 h stop; 2026-12-29) the fulls worker takes only full
+chunks while any group has one queued, and a medium passer whose CI reaches 0 is held in `waiting-full` (a slate's `fulls`
+still sends it). A group's fulls run the one under way first, then the best medium.
 Scheduling: extras first, then a group by weighted round-robin (stride: fights handed out per group / weight, weight =
 1 - the group's incumbent's mean full score, `--group-weights even` for 1 each; a group with nothing queued banks no
 credit), then that group's work in the worker's stage order; exams on the fulls worker once no full chunk waits.

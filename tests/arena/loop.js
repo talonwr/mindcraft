@@ -57,7 +57,11 @@ import { trialScore, trialScores, NORTH } from './score.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, '../..');
 const argv = { poll: 30, 'max-hours': 72, 'stall-minutes': 45, 'screen-chunk': 25, 'full-chunk': 48, 'screen-margin': 0.01, 'max-waiting': 3, 'max-fulls': 2,
-    'medium-chunk': 25, 'max-mediums': 4, 'medium-margin': 0, 'medium-ci-floor': -0.04, 'exam-chunk': 48, 'exam-order': 'interleave', 'group-weights': 'loss' };
+    'medium-chunk': 25, 'max-mediums': 4, 'medium-margin': 0, 'medium-ci-floor': -0.04, 'exam-chunk': 48, 'exam-order': 'interleave', 'group-weights': 'loss', 'fulls-first-until': '2027-01-01T06:48:00Z' };
+// fulls-first-until (2026-12-29, Red): until then (the loop's own 240 h stop) the fulls worker takes only full chunks while any
+// group has one queued, and a medium passer whose CI reaches 0 is held in waiting-full (a slate's fulls still sends it)
+const fullsFirst = () => Date.now() < Date.parse(argv['fulls-first-until']);
+const heldFull = (B) => fullsFirst() && B.status === 'waiting-full' && !!B.medium && !(B.medium.ci?.[0] > 0);
 // per group: max-waiting, max-fulls, max-mediums apply to each group on its own (every group is its own climb)
 // exam-order (2026-12-23): interleave (default) = on the exam worker every other chunk is an exam chunk while exams wait;
 // after-fulls starved them (some group always has a full chunk queued, so 81 exam chunks got no machine time); first = exams first
@@ -923,7 +927,7 @@ function topUp(openScreeners) {
         // promote the group's best medium-passers to the full stage, at most --max-fulls queued or running at once (per group)
         const fulls = inFlight(['full-queued', 'full-running'], g).filter(B => !B.retest_best).length; // (a best's re-run: not a candidate's slot)
         const rank = (B) => B.medium?.wmean ?? B.screen?.wmean ?? B.rank ?? -9;
-        const waitingFull = inFlight(['waiting-full'], g).sort((a, b) => rank(b) - rank(a));
+        const waitingFull = inFlight(['waiting-full'], g).filter(B => !heldFull(B)).sort((a, b) => rank(b) - rank(a));
         for (const B of waitingFull.slice(0, Math.max(0, argv['max-fulls'] - fulls))) {
             toFull(B);
             ledger({ event: 'full-queued', batch: B.id, group: g, screen_wmean: B.screen?.wmean ?? null, medium_wmean: B.medium?.wmean ?? null, reused: B.stages.full.reused ?? 0 }); log(`${B.id} [${g}]: to the full stage (medium weighted ${B.medium ? `${B.medium.wmean >= 0 ? '+' : ''}${B.medium.wmean}` : '-'}${B.stages.full.reused ? `; ${B.stages.full.reused} trials already fought` : ''})`);
@@ -940,7 +944,7 @@ function topUp(openScreeners) {
     // filler: new candidates around a group's incumbent, enough to keep every free screen worker busy (all groups
     // together); not in a group whose passers pile up; the group by the fair share, a group with no screen queued first
     const testDone = (g) => TEST && (S.groups[g].made ?? 0) >= (argv.candidates ?? 1);
-    const open = GROUP_NAMES.filter(g => inFlight(['waiting', 'waiting-full'], g).length < argv['max-waiting'] && !testDone(g));
+    const open = GROUP_NAMES.filter(g => inFlight(['waiting', 'waiting-full'], g).filter(B => !heldFull(B)).length < argv['max-waiting'] && !testDone(g));
     const want = TEST ? Infinity : Math.max(1, openScreeners);
     for (let guard = 0; guard < 50; guard++) {
         const cand = open.filter(g => !testDone(g));
@@ -978,7 +982,11 @@ function nextChunk(w) {
     if (canFull && reruns.length) return reruns[0];
     // the exams (after-fulls) on the fulls worker: once no group has a full chunk waiting
     if (exams.length && argv['exam-order'] === 'after-fulls' && !(canFull && Object.values(per).some(q => q.fulls.length))) return exams[0];
-    const gs = Object.keys(per).filter(g => order.some(k => usable(k) && per[g][k].length));
+    // (2026-12-29) a group's fulls: the one under way first, then the best medium (was: the lowest id)
+    const fr = ([b]) => { const B = S.batches[b]; return (B.full_started ? 100 : 0) + (B.medium?.wmean ?? B.screen?.wmean ?? -9); };
+    for (const q of Object.values(per)) q.fulls.sort((a, b) => fr(b) - fr(a));
+    let gs = Object.keys(per).filter(g => order.some(k => usable(k) && per[g][k].length));
+    if (canFull && w.prefer === 'full' && fullsFirst()) { const f = gs.filter(g => per[g].fulls.length); if (f.length) gs = f; }
     if (!gs.length) return exams[0] ?? null;
     const g = pickGroup(gs);
     for (const k of order) if (usable(k) && per[g][k].length) return per[g][k][0];
