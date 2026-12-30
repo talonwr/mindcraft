@@ -1,6 +1,6 @@
 {
  "_doc": "coord.js and loop.js workers: one line each. gate always | idle (Talon's laptop: AC, no input for 10 min, memory fine). window: Phoenix hours it may run. guard: worker-guard.sh limits (stops its arenas itself); latch: a memory/swap trip keeps it off for the rest of the night. coord: false = loop.js only (coord.js knows no windows). arenas sized to RAM: ~450 MB an arena + the server's heap. primary: the one worker with \"fulls\" (full runs and exams run only there, because fulls are compared machine for machine) and \"smoke\" (the separate checkout smokes and replays use, smokebox.js); studio (the Mac Studio) since 2026-12-30, fighen-vm the day before, mbp-boss before that. Results are merged on the Mini, never only on a worker. first_slot: arena k's MindServer port is 8130+k, x = 120k.",
- "time_scale": 10,
+ "time_scale": 1,
  "workers": [
   { "name": "mini", "disabled": true, "why_disabled": "Talon 2026-12-21 8:54 PM: don't use the Mini", "local": true, "ssh": "talon@localhost", "dir": "/Users/talon/red/arena-worker/mindcraft", "home": "/Users/talon/red/arena-worker", "arenas": 2, "first_slot": 41,
     "gate": "always", "window": "22:30-06:30", "coord": false,

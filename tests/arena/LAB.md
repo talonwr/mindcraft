@@ -5,7 +5,12 @@ parts move to a new repo, talonwr/agent-laboratory, so any process can be optimi
 
 ## Machines (2026-12-30)
 
-The **primary** is **studio** (the Mac Studio that is also the Mini; 19 arenas at 5x, at low priority so production comes
+**Real time only (Talon, 2026-12-30).** Every fight runs at 1x, on studio alone, with 40 arenas; no other machine fights. The
+history up to that day was fought at 5x / 10x and is archived in `~/red/minecraft/arena-history-sped-20261230/` (state included).
+It is never compared with a 1x fight: a sped-up fight's machine reads `studio@5x` (`workerOf`). The loop started again from a
+fresh state (ids from loop-2000) on a new 1x reference; the old bests had to win their full against it again.
+
+The **primary** is **studio** (the Mac Studio that is also the Mini; at low priority so production comes
 first). It is the only machine for full runs and exams, and runs smokes and replays in a separate checkout. Before it:
 mbp-boss until 2026-12-29, then fighen-vm for a day. Both, and fighen-mac, are retired (Talon) and never contacted.
 Where the rest of this file says fighen-vm for fulls, exams, smokes or replays, read studio. The other workers

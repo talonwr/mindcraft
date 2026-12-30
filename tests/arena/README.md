@@ -204,7 +204,7 @@ start for the incumbent then) run the whole suite x 1 on the exam seeds as exam 
 `--exam`, fulls worker only, every other chunk there while exams wait (`--exam-order interleave`, default; `first`:
 right after its extras; `after-fulls`: after its full chunks, which starves them while any group has a full queued)) into `results/<job>/exam.jsonl`; both done -> `exam-done` event. Never read by any keep / revert decision.
 (2026-12-30, Talon: fighen-vm and fighen-mac are retired; the primary is **studio**, the Mac Studio over SSH to itself: `~/red/arena-worker.noindex`,
-19 arenas at time scale 5, server 46590 / RCON 46600, everything at nice 10 through its `bin/node` and `bin/java`; smokes and replays in
+40 arenas at real time (1x; LAB.md), server 46590 / RCON 46600, everything at nice 10 through its `bin/node` and `bin/java`; smokes and replays in
 `~/red/arena-smoke.noindex`, server 46690 / RCON 46700, slots 60-61. 10x is unfaithful there: -0.18. What follows about fighen-vm and
 fighen-mac is history.)
 Workers (`workers.json`; the primary was fighen-vm: always, 19 arenas, the only one for fulls and exams, prefers full chunks; mbp-boss, the
