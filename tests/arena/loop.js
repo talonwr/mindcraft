@@ -983,7 +983,7 @@ function nextChunk(w) {
     // the exams (after-fulls) on the fulls worker: once no group has a full chunk waiting
     if (exams.length && argv['exam-order'] === 'after-fulls' && !(canFull && Object.values(per).some(q => q.fulls.length))) return exams[0];
     // (2026-12-29) a group's fulls: the one under way first, then the best medium (was: the lowest id)
-    const fr = ([b]) => { const B = S.batches[b]; return (B.full_started ? 100 : 0) + (B.medium?.wmean ?? B.screen?.wmean ?? -9); };
+    const fr = ([b]) => { const B = S.batches[b]; return (B.status === 'full-running' ? 100 : 0) + (B.medium?.wmean ?? B.screen?.wmean ?? -9); };
     for (const q of Object.values(per)) q.fulls.sort((a, b) => fr(b) - fr(a));
     let gs = Object.keys(per).filter(g => order.some(k => usable(k) && per[g][k].length));
     if (canFull && w.prefer === 'full' && fullsFirst()) { const f = gs.filter(g => per[g].fulls.length); if (f.length) gs = f; }
