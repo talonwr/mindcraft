@@ -3,16 +3,17 @@
 Talon, 2026-12-22. RED's combat hill-climb becomes an agent-run research loop. Later (once it works here) the general
 parts move to a new repo, talonwr/agent-laboratory, so any process can be optimized the same way.
 
-## Machines (2026-12-29)
+## Machines (2026-12-30)
 
-The **primary** is **fighen-vm** (an LXD VM on Talon's work Linux box fighen; 19 arenas at 5x, up all day, capped at 60% of
-fighen's CPU). It is the only machine for full runs and exams, and runs smokes and replays in a separate checkout. Until
-2026-12-29 all of that was mbp-boss (Talon's dad's laptop), now retired and never contacted. The other workers
+The **primary** is **studio** (the Mac Studio that is also the Mini; 19 arenas at 5x, at low priority so production comes
+first). It is the only machine for full runs and exams, and runs smokes and replays in a separate checkout. Before it:
+mbp-boss until 2026-12-29, then fighen-vm for a day. Both, and fighen-mac, are retired (Talon) and never contacted.
+Where the rest of this file says fighen-vm for fulls, exams, smokes or replays, read studio. The other workers
 (`workers.json`) run quick tests and mediums. Every worker's fights are merged on the Mini (`results/`), which holds the
 whole history.
 
-Fights are compared machine for machine, so nothing fought on mbp-boss is compared with fighen-vm. After the move each
-group's best runs its full again on fighen-vm (`retest_best`) before any candidate's full is judged, and candidates' fulls
+Fights are compared machine for machine, so nothing fought on an older primary is compared with studio. After a move each
+group's best runs its full again on the new primary (`retest_best`) before any candidate's full is judged, and candidates' fulls
 that were under way started over there. Fulls judged before keep their results (their `vs` was fought on mbp-boss too). Lines
 with no `worker` stamp are old mbp-boss fights.
 
