@@ -57,7 +57,7 @@ import { trialScore, trialScores, NORTH } from './score.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, '../..');
 const argv = { poll: 30, 'max-hours': 72, 'stall-minutes': 45, 'screen-chunk': 25, 'full-chunk': 48, 'screen-margin': 0.01, 'max-waiting': 3, 'max-fulls': 2,
-    'medium-chunk': 25, 'max-mediums': 4, 'medium-margin': 0, 'medium-ci-floor': -0.04, 'exam-chunk': 48, 'exam-order': 'interleave', 'group-weights': 'loss', 'fulls-first-until': '2027-01-01T06:48:00Z' };
+    'medium-chunk': 25, 'max-mediums': 4, 'medium-margin': 0, 'medium-ci-floor': -0.04, 'exam-chunk': 48, 'exam-order': 'interleave', 'medium-baseline-fights': 3, 'group-weights': 'loss', 'fulls-first-until': '2027-01-01T06:48:00Z' };
 // fulls-first-until (2026-12-29, Red): until then (the loop's own 240 h stop) the fulls worker takes only full chunks while any
 // group has one queued, and a medium passer whose CI reaches 0 is held in waiting-full (a slate's fulls still sends it)
 const fullsFirst = () => Date.now() < Date.parse(argv['fulls-first-until']);
@@ -350,7 +350,7 @@ const newGroupState = (g, inc) => ({ incumbent: { ...JSON.parse(JSON.stringify(i
 if (!S) {
     rngState = 20261221;
     S = { started: now(), test: TEST, groups_version: GROUPS.groups_version, screen_seed_set: SCREEN_SEED_SET, full_seed_set: FULL_SEED_SET, medium_seed_set: MEDIUM_SEED_SET,
-        next: 0, rng: rngState, batches: {}, groups: {}, nights: {}, errors: 0, fights_seen: 0, last_progress: Date.now() };
+        next: Math.max(0, Math.floor(Number(argv['first-id'])) || 0), rng: rngState, batches: {}, groups: {}, nights: {}, errors: 0, fights_seen: 0, last_progress: Date.now() };
     // one baseline: the reference's settings on the screen seeds of every group's screen (the groups' first incumbent screen)
     const union = [...new Set(GROUP_NAMES.flatMap(g => GR[g].screen))];
     S.screen_ids = union; // (lab.js smoke picks its trials from here)
@@ -538,7 +538,8 @@ const tripOf = (w) => { try { const t = sh(w, `${envOf(w)} cat "$ARENA_HOME/guar
 // the primary's copy holds every worker's lines); each line is stamped with the worker that ran it
 const lineId = (r) => `${r.at}|${r.trial_id}|${r.slot}`;
 const lineKey = (r) => `${r.trial_id}|${r.seed}|${r.repeat}`;
-const workerOf = (r) => r.worker ?? LEGACY_WORKER;
+// (2026-12-30, Talon: real time) a sped-up fight counts as another machine's (studio@5x), so it never pairs with one at 1x
+const workerOf = (r) => (r.worker ?? LEGACY_WORKER) + ((r.time_scale ?? 1) === 1 ? '' : `@${r.time_scale}x`);
 const writeLines = (f, ls) => { writeFileSync(f + '.tmp', ls.map(l => JSON.stringify(l)).join('\n') + (ls.length ? '\n' : '')); renameSync(f + '.tmp', f); }; // (this copy is the history: never half-written)
 function merge(b) {
     const B = S.batches[b], union = new Map();
@@ -561,7 +562,7 @@ function merge(b) {
 // trials.jsonl (into voided-<tag>.jsonl next to it), so run.js, which skips what trials.jsonl already has, fights it again.
 // Written by voidRun when a chunk is handed back for its host (host_gate), and by hand for a past overload (Red's void
 // of mbp-boss 2026-12-28T09:00Z..2026-12-29T13:14Z, results/<b>/voided-20261229.jsonl). An exam chunk's: exam.jsonl.
-const voided = (b, l) => (S.voids ?? []).some(v => (!v.batch || v.batch === b) && workerOf(l) === v.worker && l.at >= v.from && l.at <= v.to);
+const voided = (b, l) => (S.voids ?? []).some(v => (!v.batch || v.batch === b) && (l.worker ?? LEGACY_WORKER) === v.worker && l.at >= v.from && l.at <= v.to);
 function purgeRemote(target, b, wn, from, to, tag, file = 'trials.jsonl') { // on target's copy: move wn's fights that ended in [from, to] to voided-<tag>.jsonl
     const def = target.name; // a line with no worker field is the file owner's (a fight run there)
     const js = `const fs=require('fs'),[f,wn,from,to,tag,def]=process.argv.slice(1);if(!fs.existsSync(f))process.exit(0);const keep=[],gone=[];` +
@@ -612,8 +613,14 @@ const T975 = (df) => df >= 120 ? 1.98 : df >= 60 ? 2.0 : df >= 30 ? 2.04 : df >=
 // A batch's lines are its own plus its extras' (the same settings re-run on another worker: makeExtra).
 // (groups) plus every batch in B.reuse (the same settings) and its extras
 const ownSrc = (b) => [b, ...(S.batches[b]?.extras ?? [])];
-const srcOf = (b) => [...new Set([...ownSrc(b), ...(S.batches[b]?.reuse ?? []).flatMap(ownSrc)])];
+// (2026-12-30) an extra with a "copy" (1, 2) fights the best's medium again on the same seeds: paired() averages the best's
+// fights per trial and machine, so the medium baseline is --medium-baseline-fights a trial (candidates: one). A batch that
+// reuses another's fights takes no copies.
+const copyOf = (x) => S.batches[x]?.copy ?? 0;
+const srcOf = (b) => [...new Set([...ownSrc(b), ...(S.batches[b]?.reuse ?? []).flatMap(r => ownSrc(r).filter(x => !copyOf(x)))])];
 const linesOf = (b) => srcOf(b).flatMap(x => readLines(localRes(x)));
+const linesOfCopy = (b, c) => srcOf(b).filter(x => copyOf(x) === c).flatMap(x => readLines(localRes(x)));
+const copiesOf = (stage) => stage === 'medium' ? Math.max(1, Math.floor(Number(argv['medium-baseline-fights'])) || 1) : 1;
 function paired(candBatch, incBatch, seeds, lines = linesOf) {
     const inc = new Map();
     for (const l of lines(incBatch)) {
@@ -647,14 +654,14 @@ const fullOK = (w) => !FULL_W.length || FULL_W.includes(w.name);
 if (!FULL_W.length && !TEST && !argv.plan) throw new Error('no enabled worker with "fulls" in workers.json: fulls would spread over machines that do not compare');
 // a re-run of the group's best's full is queued or running: it brings the best's fights on the fulls worker, so no extras for them
 const rerunning = (g) => inFlight(['full-queued', 'full-running'], g).some(x => x.retest_best);
-function makeExtra(owner, stage, wn, ids, g = null, retry = false) {
+function makeExtra(owner, stage, wn, ids, g = null, retry = false, copy = 0) {
     const O = S.batches[owner]; O.extras ??= [];
     const xid = `${owner}-x${O.extras.length + 1}`;
     writeBatch(xid, O.settings, owner, `extra: ${owner}'s settings, its ${stage} fights${g ? ` for group ${g}` : ''} on ${wn} (machine-matched comparisons)`, { how: 'extra', extra_of: owner, only: wn, ...(g ? { group: g } : {}) });
     S.batches[xid] = { id: xid, extra_of: owner, only: wn, xstage: stage, ...(g ? { xgroup: g } : {}), parent: owner, settings: O.settings, diff: [], diff_text: `extra: ${owner} ${stage}${g ? ` (${g})` : ''} on ${wn}`,
-        how: 'extra', status: 'extra-running', created: now(), ...(retry ? { retry: true } : {}), stages: { [stage]: { chunks: chunksOf(ids, argv[`${stage}-chunk`]) } } };
+        how: 'extra', status: 'extra-running', created: now(), ...(retry ? { retry: true } : {}), ...(copy ? { copy } : {}), stages: { [stage]: { chunks: chunksOf(ids, argv[`${stage}-chunk`]) } } };
     O.extras.push(xid);
-    ledger({ event: 'extra', batch: xid, of: owner, group: g, stage, worker: wn, trials: ids.length, ...(retry ? { retry: true } : {}) });
+    ledger({ event: 'extra', batch: xid, of: owner, group: g, stage, worker: wn, trials: ids.length, ...(copy ? { copy } : {}), ...(retry ? { retry: true } : {}) });
     log(`${xid}: ${owner}'s ${stage}${g ? ` for ${g}` : ''} on ${wn} (${ids.length} trials${retry ? ', fought before but invalid: again' : ''})`);
 }
 // true when the owner has every expected fight of the stage (group g's trials; null: the overall lists) on each of the
@@ -670,11 +677,11 @@ const scored = (l) => l.outcome !== 'invalid' && l.outcome !== 'agent_left';
 function covered(owner, stage, workers, g = null) {
     const O = S.batches[owner]; if (!O?.settings) return true;
     O.gaveup ??= {};
-    let ok = true; const lines = linesOf(owner), exp = expectedKeys(stage, g);
+    let ok = true; const exp = expectedKeys(stage, g);
     const idOf = (k) => k.split('|').slice(0, 5).join('|');
-    for (const wn of workers) {
-        const gk = `${stage}|${g ? `${g}|` : ''}${wn}`;
-        const any = (O.extras ?? []).map(x => S.batches[x]).filter(x => x && x.only === wn && x.xstage === stage);
+    for (let copy = 0; copy < copiesOf(stage); copy++) for (const lines of [linesOfCopy(owner, copy)]) for (const wn of workers) {
+        const gk = `${stage}|${g ? `${g}|` : ''}${wn}${copy ? `|copy${copy}` : ''}`;
+        const any = (O.extras ?? []).map(x => S.batches[x]).filter(x => x && x.only === wn && x.xstage === stage && (x.copy ?? 0) === copy);
         const pending = new Set(any.filter(x => x.status === 'extra-running').flatMap(x => x.stages[stage].chunks.filter(c => c.state !== 'done' || !c.merged).flatMap(c => c.ids)));
         const mine = any.filter(x => (x.xgroup ?? null) === g);
         const onW = lines.filter(l => workerOf(l) === wn);
@@ -689,7 +696,7 @@ function covered(owner, stage, workers, g = null) {
         if (O.gaveup[key]) continue;
         if (mine.some(x => x.status === 'extra-running')) { ok = false; continue; } // this group's own: the rest after it
         if (mine.filter(x => x.status !== 'extra-failed' && !!x.retry === retry).length >= 2) { O.gaveup[key] = true; log(`${owner}: ${miss.length} ${stage} trials${g ? ` of ${g}` : ''} still ${retry ? 'invalid' : 'missing'} on ${wn} after 2 ${retry ? 'retries' : 'extras'}: compared without them`); continue; }
-        makeExtra(owner, stage, wn, miss, g, retry); ok = false;
+        makeExtra(owner, stage, wn, miss, g, retry, copy); ok = false;
     }
     return ok;
 }
@@ -1087,7 +1094,7 @@ function takeSlates() {
             const B = S.batches[b];
             // a queued screen, a screen-passer waiting for its medium or full, a medium, or a full run (its running chunk
             // ends; what ran is kept, with the paired result so far in the ledger); its extras stop too
-            if (B && mine(b) && !B.extra_of && ['screen-queued', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running'].includes(B.status)) {
+            if (B && mine(b) && !B.extra_of && ['screen-queued', 'screening', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running'].includes(B.status)) {
                 const was = B.status, partial = was === 'full-running' ? paired(b, incG(g).full_batch, seedsOf('full', g)) : was === 'medium-running' ? paired(b, incOf('medium', g), seedsOf('medium', g)) : null;
                 B.status = 'cancelled'; B.cancelled = { at: now(), was, slate: id, ...(partial ? { partial: { n: partial.n, mean: partial.mean, ci: partial.ci, wmean: partial.wmean } } : {}) };
                 for (const x of B.extras ?? []) if (S.batches[x]?.status === 'extra-running') S.batches[x].status = 'extra-cancelled';
@@ -1374,8 +1381,8 @@ function respread() {
             const xs = (O.extras ?? []).map(x => S.batches[x]).filter(x => x && x.xgroup === g && x.status === 'extra-running' && ['screen', 'medium'].includes(x.xstage));
             for (const X of xs) {
                 const stage = X.xstage, wn = X.only;
-                const have = new Set(linesOf(owner).filter(l => workerOf(l) === wn).map(lineKey));
-                const pending = new Set((O.extras ?? []).map(x => S.batches[x]).filter(x => x && x.id !== X.id && x.only === wn && x.xstage === stage && x.status === 'extra-running')
+                const have = new Set(linesOfCopy(owner, X.copy ?? 0).filter(l => workerOf(l) === wn).map(lineKey));
+                const pending = new Set((O.extras ?? []).map(x => S.batches[x]).filter(x => x && x.id !== X.id && x.only === wn && x.xstage === stage && (x.copy ?? 0) === (X.copy ?? 0) && x.status === 'extra-running')
                     .flatMap(x => x.stages[stage].chunks.filter(c => c.state !== 'done' || !c.merged).flatMap(c => c.ids)));
                 const miss = [...new Set(expectedKeys(stage, g).filter(k => !have.has(k)).map(k => k.split('|').slice(0, 5).join('|')))].filter(id => !pending.has(id));
                 rechunk(X.stages[stage], miss, stage);

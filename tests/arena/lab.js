@@ -103,7 +103,7 @@ const setp = (o, p, v) => { const k = p.split('.'); let x = o; for (const s of k
 const NS = NORTH();
 const REF = NS.difficulty_weighting.reference_batch, MINW = NS.difficulty_weighting.min_weight;
 const trialsFile = (b) => path.join(RES, b, 'trials.jsonl');
-const workerOf = (l) => l.worker ?? LEGACY_WORKER;
+const workerOf = (l) => (l.worker ?? LEGACY_WORKER) + ((l.time_scale ?? 1) === 1 ? '' : `@${l.time_scale}x`); // (2026-12-30) as loop.js: a sped-up fight never pairs with one at 1x
 const lineKey = (l) => `${l.trial_id}|${l.seed}|${l.repeat}`;
 let _ref = null;
 const refScores = () => _ref ??= trialScores(readLines(trialsFile(REF)), NS);
@@ -403,7 +403,7 @@ C['start-test'] = () => {
     for (const b of doc.cancel ?? []) {
         const B = S.batches[b];
         if (!B || !ofG(B)) problems.push(`cancel: ${b}: no such setup in ${g}`);
-        else if (!['screen-queued', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running'].includes(B.status)) problems.push(`cancel: ${b}: not queued, waiting, in a medium or in a full run (${B.status})`);
+        else if (!['screen-queued', 'screening', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running'].includes(B.status)) problems.push(`cancel: ${b}: not queued, waiting, in a medium or in a full run (${B.status})`);
         else cancel.push(b);
     }
     // (2026-12-26) retest_best: true re-runs the group's best's full (all its trials x 3, on the fulls worker, ahead of every other
@@ -719,7 +719,7 @@ C.health = () => {
     // stalled chunks
     details.stalled = [];
     for (const B of Object.values(S.batches)) for (const [stage, st] of Object.entries(B.stages)) for (const c of st.chunks)
-        if (c.state === 'running' && Date.now() - Date.parse(c.started) > 30 * 60000) details.stalled.push({ batch: B.id, stage, chunk: c.n, worker: c.worker, minutes: Math.round((Date.now() - Date.parse(c.started)) / 60000) });
+        if (c.state === 'running' && Date.now() - Date.parse(c.started) > 90 * 60000) details.stalled.push({ batch: B.id, stage, chunk: c.n, worker: c.worker, minutes: Math.round((Date.now() - Date.parse(c.started)) / 60000) });
     for (const s of details.stalled) problems.push(`stalled: ${s.batch} ${s.stage} chunk ${s.chunk} on ${s.worker}, ${s.minutes} min`);
     // the loop process
     const lc = spawnSync('launchctl', ['list'], { encoding: 'utf8' }).stdout?.split('\n').find(l => /com\.red\.arena-loop$/.test(l)) ?? '';
@@ -770,8 +770,11 @@ C.revert = () => {
     out({ ok: true, request: id, group: g, from: inc.id, to, note: 'the loop takes it at its next poll (30 s): see status --group and results/loop/requests/done/' });
 };
 
+// (2026-12-30) a slate closed only by cancellations (no setup of it got a quick-test result) wakes no one: nothing was learned
+const cancelledOnly = (e) => e.event === 'slate-done' && !!e.results?.length && e.results.every(r => r.status === 'cancelled' && !r.screen);
+
 C['wake-plan'] = () => {
-    const L = LAB(), ev = readLines(EVENTS), t = (x) => x ? Date.parse(x) : 0;
+    const L = LAB(), ev = readLines(EVENTS).filter(e => !cancelledOnly(e)), t = (x) => x ? Date.parse(x) : 0;
     const S = existsSync(STATE_FILE) ? STATE() : null;
     const wk = (a) => t(L.wakes[a]?.at);
     const reasons = [];
@@ -807,7 +810,7 @@ C['wake-plan'] = () => {
 C['mark-woken'] = () => {
     const agent = need('agent');
     if (!AGENTS.includes(agent)) fail(`--agent: ${AGENTS.join(', ')}`);
-    const ev = readLines(EVENTS);
+    const ev = readLines(EVENTS).filter(e => !cancelledOnly(e));
     const want = agent === 'tester' ? ['slate-done', 'full-done'] : agent === 'lab-manager' ? ['full-done', 'exam-done'] : ['slate-done'];
     const e = [...ev].reverse().find(x => want.includes(x.event));
     const woken = { at: now(), event: e ? { event: e.event, at: e.at, slate: e.slate, batch: e.batch } : null };
