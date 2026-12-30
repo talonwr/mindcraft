@@ -75,6 +75,10 @@ Red stays above them: hires, fixes the infrastructure the lab manager reports, a
   time per group and stage. Needs the loop running a commit that knows it (state `features` has `retest-baseline`);
   lab.js refuses it otherwise. For a best whose screen / medium fights are older than a harness or arena fix (the
   reference's in archers, archers-bow, melee-heavy: 2026-12-23/24, before the arena-leak fix of 2026-12-25).
+- **Medium baseline, three fights a trial** (2026-12-30): the best's medium is fought three times per trial and machine
+  (extras with `copy` 1 and 2, same seeds) and averaged; candidates fight once. It narrows the noise of each difference by
+  about 18%; at `medium-margin` 0 a setup that changes nothing still passes about half the time, by less.
+  `--medium-baseline-fights 1` turns it off. Test: `node tests/arena/pool-test.mjs`.
 - **Already tested**: a setup whose settings an earlier setup of the group had is refused unless `"retest": true`; one
   cancelled before its quick test gave a result does not count (2026-12-28).
 - **Screen floor** (2026-12-28): in archers and archers-bow (loop.js `--screen-floor-groups`, default `archers,archers-bow`;
