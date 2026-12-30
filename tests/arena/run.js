@@ -312,7 +312,7 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
     let provoked = 0;
     for (const mob of mobs) {
         let nbt = tagged(mobNbt(mob));
-        if (mob.provoke && red_uuid) nbt = nbt.replace(/}$/, `,AngryAt:[I;${comp_uuid && level !== 'hiding' && provoked++ % 2 === 1 ? comp_uuid : red_uuid}],AngerTime:2400}`); // (climb) every other one at the companion
+        if (mob.provoke && red_uuid) nbt = nbt.replace(/}$/, `,angry_at:[I;${comp_uuid && level !== 'hiding' && provoked++ % 2 === 1 ? comp_uuid : red_uuid}],AngerTime:2400}`); // (climb) every other one at the companion
         const spot = settle(terrain, mob.at, taken); // the terrain's own place for it: out of trunks, water and rock
         taken.push(spot.at);
         const reply = await run(`summon ${mob.type} ${CX + spot.at[0] + 0.5} ${Y + (mob.dy ?? 0) + spot.dy} ${CZ + spot.at[1] + 0.5} ${nbt}`);
@@ -322,8 +322,10 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
     const total = mobs.length;
     // (2026-12-26) the fight's clock starts once the mobs are in the world: up to 10 s (real) for every one to show up,
     // so the first polls never read "0 left" before they have loaded (ghast: 17.6% of fights invalid at 2-5 s)
-    let summoned = await count(`@e[tag=arena_mob,${box}]`);
-    for (const w0 = realNow(); (summoned ?? 0) < total && realNow() - w0 < 10000;) { await sleep(250); summoned = await count(`@e[tag=arena_mob,${box}]`); }
+    // (2026-12-30) counted by this slot's tag, not inside the arena box: a wither that flew over the wall was read as
+    // "0 left" and the fight as cleared, with the wither alive (1.21.11 also renamed AngryAt to angry_at, above)
+    let summoned = await count(`@e[tag=arena_mob,tag=${OWN}]`);
+    for (const w0 = realNow(); (summoned ?? 0) < total && realNow() - w0 < 10000;) { await sleep(250); summoned = await count(`@e[tag=arena_mob,tag=${OWN}]`); }
     observer.begin();
     const t0 = Date.now();
     const fight_start_ms = recorder?.now();
@@ -334,7 +336,7 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
         await sleep(250);
         const elapsed = (Date.now() - t0) / 1000;
         deaths = await score('ar_deaths');
-        const n = await count(`@e[tag=arena_mob,${box}]`);
+        const n = await count(`@e[tag=arena_mob,tag=${OWN}]`);
         if (n !== null) left = n;
         if (deaths > 0) { outcome = 'died'; health = 0; min_health = 0; break; }
         const h = num(await run(`data get entity ${R} Health`));
@@ -388,7 +390,7 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
         damage_taken: round1((await score('ar_dmg')) / 10), damage_blocked: round1((await score('ar_blocked')) / 10),
         damage_dealt: round1((await score('ar_dealt')) / 10),
         golem_hits: scenario.golem ? watched.golem_hits : null, golem_killed: scenario.golem ? golem_killed > 0 : null,
-        golem_alive: scenario.golem ? (await count(`@e[tag=arena_golem,${box}]`)) > 0 : null,
+        golem_alive: scenario.golem ? (await count(`@e[tag=arena_golem,tag=${OWN}]`)) > 0 : null,
         death_cause: outcome === 'died' ? (watched.death_messages[0] ?? 'died (no message seen)') : null,
         hits_taken: watched.hits_taken, hits_taken_by: watched.hits_taken_by, hits_landed: watched.hits_landed,
         at: new Date().toISOString(),
