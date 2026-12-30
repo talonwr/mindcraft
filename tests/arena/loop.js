@@ -350,7 +350,7 @@ const newGroupState = (g, inc) => ({ incumbent: { ...JSON.parse(JSON.stringify(i
 if (!S) {
     rngState = 20261221;
     S = { started: now(), test: TEST, groups_version: GROUPS.groups_version, screen_seed_set: SCREEN_SEED_SET, full_seed_set: FULL_SEED_SET, medium_seed_set: MEDIUM_SEED_SET,
-        next: 0, rng: rngState, batches: {}, groups: {}, nights: {}, errors: 0, fights_seen: 0, last_progress: Date.now() };
+        next: Math.max(0, Math.floor(Number(argv['first-id'])) || 0), rng: rngState, batches: {}, groups: {}, nights: {}, errors: 0, fights_seen: 0, last_progress: Date.now() };
     // one baseline: the reference's settings on the screen seeds of every group's screen (the groups' first incumbent screen)
     const union = [...new Set(GROUP_NAMES.flatMap(g => GR[g].screen))];
     S.screen_ids = union; // (lab.js smoke picks its trials from here)
@@ -538,7 +538,8 @@ const tripOf = (w) => { try { const t = sh(w, `${envOf(w)} cat "$ARENA_HOME/guar
 // the primary's copy holds every worker's lines); each line is stamped with the worker that ran it
 const lineId = (r) => `${r.at}|${r.trial_id}|${r.slot}`;
 const lineKey = (r) => `${r.trial_id}|${r.seed}|${r.repeat}`;
-const workerOf = (r) => r.worker ?? LEGACY_WORKER;
+// (2026-12-30, Talon: real time) a sped-up fight counts as another machine's (studio@5x), so it never pairs with one at 1x
+const workerOf = (r) => (r.worker ?? LEGACY_WORKER) + ((r.time_scale ?? 1) === 1 ? '' : `@${r.time_scale}x`);
 const writeLines = (f, ls) => { writeFileSync(f + '.tmp', ls.map(l => JSON.stringify(l)).join('\n') + (ls.length ? '\n' : '')); renameSync(f + '.tmp', f); }; // (this copy is the history: never half-written)
 function merge(b) {
     const B = S.batches[b], union = new Map();
@@ -561,7 +562,7 @@ function merge(b) {
 // trials.jsonl (into voided-<tag>.jsonl next to it), so run.js, which skips what trials.jsonl already has, fights it again.
 // Written by voidRun when a chunk is handed back for its host (host_gate), and by hand for a past overload (Red's void
 // of mbp-boss 2026-12-28T09:00Z..2026-12-29T13:14Z, results/<b>/voided-20261229.jsonl). An exam chunk's: exam.jsonl.
-const voided = (b, l) => (S.voids ?? []).some(v => (!v.batch || v.batch === b) && workerOf(l) === v.worker && l.at >= v.from && l.at <= v.to);
+const voided = (b, l) => (S.voids ?? []).some(v => (!v.batch || v.batch === b) && (l.worker ?? LEGACY_WORKER) === v.worker && l.at >= v.from && l.at <= v.to);
 function purgeRemote(target, b, wn, from, to, tag, file = 'trials.jsonl') { // on target's copy: move wn's fights that ended in [from, to] to voided-<tag>.jsonl
     const def = target.name; // a line with no worker field is the file owner's (a fight run there)
     const js = `const fs=require('fs'),[f,wn,from,to,tag,def]=process.argv.slice(1);if(!fs.existsSync(f))process.exit(0);const keep=[],gone=[];` +
@@ -619,7 +620,7 @@ const copyOf = (x) => S.batches[x]?.copy ?? 0;
 const srcOf = (b) => [...new Set([...ownSrc(b), ...(S.batches[b]?.reuse ?? []).flatMap(r => ownSrc(r).filter(x => !copyOf(x)))])];
 const linesOf = (b) => srcOf(b).flatMap(x => readLines(localRes(x)));
 const linesOfCopy = (b, c) => srcOf(b).filter(x => copyOf(x) === c).flatMap(x => readLines(localRes(x)));
-const copiesOf = (stage) => stage === 'medium' ? Math.max(1, argv['medium-baseline-fights']) : 1;
+const copiesOf = (stage) => stage === 'medium' ? Math.max(1, Math.floor(Number(argv['medium-baseline-fights'])) || 1) : 1;
 function paired(candBatch, incBatch, seeds, lines = linesOf) {
     const inc = new Map();
     for (const l of lines(incBatch)) {

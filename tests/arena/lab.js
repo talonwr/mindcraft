@@ -103,7 +103,7 @@ const setp = (o, p, v) => { const k = p.split('.'); let x = o; for (const s of k
 const NS = NORTH();
 const REF = NS.difficulty_weighting.reference_batch, MINW = NS.difficulty_weighting.min_weight;
 const trialsFile = (b) => path.join(RES, b, 'trials.jsonl');
-const workerOf = (l) => l.worker ?? LEGACY_WORKER;
+const workerOf = (l) => (l.worker ?? LEGACY_WORKER) + ((l.time_scale ?? 1) === 1 ? '' : `@${l.time_scale}x`); // (2026-12-30) as loop.js: a sped-up fight never pairs with one at 1x
 const lineKey = (l) => `${l.trial_id}|${l.seed}|${l.repeat}`;
 let _ref = null;
 const refScores = () => _ref ??= trialScores(readLines(trialsFile(REF)), NS);
@@ -719,7 +719,7 @@ C.health = () => {
     // stalled chunks
     details.stalled = [];
     for (const B of Object.values(S.batches)) for (const [stage, st] of Object.entries(B.stages)) for (const c of st.chunks)
-        if (c.state === 'running' && Date.now() - Date.parse(c.started) > 30 * 60000) details.stalled.push({ batch: B.id, stage, chunk: c.n, worker: c.worker, minutes: Math.round((Date.now() - Date.parse(c.started)) / 60000) });
+        if (c.state === 'running' && Date.now() - Date.parse(c.started) > 90 * 60000) details.stalled.push({ batch: B.id, stage, chunk: c.n, worker: c.worker, minutes: Math.round((Date.now() - Date.parse(c.started)) / 60000) });
     for (const s of details.stalled) problems.push(`stalled: ${s.batch} ${s.stage} chunk ${s.chunk} on ${s.worker}, ${s.minutes} min`);
     // the loop process
     const lc = spawnSync('launchctl', ['list'], { encoding: 'utf8' }).stdout?.split('\n').find(l => /com\.red\.arena-loop$/.test(l)) ?? '';

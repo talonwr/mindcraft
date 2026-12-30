@@ -113,6 +113,7 @@ const box = `x=${CX - H - 3},y=${Y - 4},z=${CZ - H - 3},dx=${2 * H + 6},dy=48,dz
 // slot's zone (half way to the next arena, 120 blocks on: strays, skulls, fireballs, arrows from any slot), and any
 // arena mob from before the tags. At startup, at each fight's start and end, and on shutdown.
 const OWN = `arena_s${SLOT}`;
+const roam = `x=${CX - 45},y=-64,z=${CZ - 45},dx=90,dy=384,dz=90`; // (2026-12-30) past this a mob has escaped (14 blocks inside the zone's edge)
 const zone = `x=${CX - 59},y=-64,z=${CZ - 59},dx=118,dy=384,dz=118`;
 // outside every arena's zone (arenas sit on z = 0, x = 120k): north, south and west of them all. Strays end up there
 // (2026-12-25 on mbp-boss: 16 withers at z +112..+130 and -176, 5,488 wither skulls, 93 ghasts)
@@ -332,6 +333,7 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
     const tl_from = TIMELINE_RAW ? rawSize() : 0, age0 = TIMELINE_RAW ? ageNow() : null;
 
     let outcome = 'timeout', health = 20, min_health = 20, left = total, deaths = 0, kills = 0, early_zero = null, invalid_why = null;
+    let outside_since = null, left_before = total, kills_before = 0; // the escape check, below
     while (true) {
         await sleep(250);
         const elapsed = (Date.now() - t0) / 1000;
@@ -339,6 +341,18 @@ async function runOne(scenario_name, tier_name, repeat, env_name = 'open', trial
         const n = await count(`@e[tag=arena_mob,tag=${OWN}]`);
         if (n !== null) left = n;
         if (deaths > 0) { outcome = 'died'; health = 0; min_health = 0; break; }
+        // (2026-12-30, Critic) a mob near the edge of this slot's zone may be killed by another slot's clearArena() (or unload),
+        // which read as "cleared". The fight is invalid (fought again) when a mob stays outside for 2 s (an enderman's blink
+        // out and back is no escape), or when one vanishes with a mob outside at the last poll and no kill of RED's to show
+        if (outside_since !== null && left < left_before && (await score('ar_kills')) <= kills_before) { outcome = 'invalid'; invalid_why = 'mob_escaped'; break; }
+        if (left > 0) {
+            const inside = await count(`@e[tag=arena_mob,tag=${OWN},${roam}]`), all = await count(`@e[tag=arena_mob,tag=${OWN}]`);
+            if (inside !== null && all !== null) {
+                if (inside < all) { outside_since ??= Date.now(); kills_before = await score('ar_kills'); } else outside_since = null;
+                if (outside_since !== null && Date.now() - outside_since >= 2000) { outcome = 'invalid'; invalid_why = 'mob_escaped'; break; }
+            }
+        }
+        left_before = left;
         const h = num(await run(`data get entity ${R} Health`));
         if (h !== null) { health = h; min_health = Math.min(min_health, h); }
         if (recorder) {
