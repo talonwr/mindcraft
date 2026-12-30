@@ -403,7 +403,7 @@ C['start-test'] = () => {
     for (const b of doc.cancel ?? []) {
         const B = S.batches[b];
         if (!B || !ofG(B)) problems.push(`cancel: ${b}: no such setup in ${g}`);
-        else if (!['screen-queued', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running'].includes(B.status)) problems.push(`cancel: ${b}: not queued, waiting, in a medium or in a full run (${B.status})`);
+        else if (!['screen-queued', 'screening', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running'].includes(B.status)) problems.push(`cancel: ${b}: not queued, waiting, in a medium or in a full run (${B.status})`);
         else cancel.push(b);
     }
     // (2026-12-26) retest_best: true re-runs the group's best's full (all its trials x 3, on the fulls worker, ahead of every other
@@ -770,8 +770,11 @@ C.revert = () => {
     out({ ok: true, request: id, group: g, from: inc.id, to, note: 'the loop takes it at its next poll (30 s): see status --group and results/loop/requests/done/' });
 };
 
+// (2026-12-30) a slate closed only by cancellations (no setup of it got a quick-test result) wakes no one: nothing was learned
+const cancelledOnly = (e) => e.event === 'slate-done' && !!e.results?.length && e.results.every(r => r.status === 'cancelled' && !r.screen);
+
 C['wake-plan'] = () => {
-    const L = LAB(), ev = readLines(EVENTS), t = (x) => x ? Date.parse(x) : 0;
+    const L = LAB(), ev = readLines(EVENTS).filter(e => !cancelledOnly(e)), t = (x) => x ? Date.parse(x) : 0;
     const S = existsSync(STATE_FILE) ? STATE() : null;
     const wk = (a) => t(L.wakes[a]?.at);
     const reasons = [];
@@ -807,7 +810,7 @@ C['wake-plan'] = () => {
 C['mark-woken'] = () => {
     const agent = need('agent');
     if (!AGENTS.includes(agent)) fail(`--agent: ${AGENTS.join(', ')}`);
-    const ev = readLines(EVENTS);
+    const ev = readLines(EVENTS).filter(e => !cancelledOnly(e));
     const want = agent === 'tester' ? ['slate-done', 'full-done'] : agent === 'lab-manager' ? ['full-done', 'exam-done'] : ['slate-done'];
     const e = [...ev].reverse().find(x => want.includes(x.event));
     const woken = { at: now(), event: e ? { event: e.event, at: e.at, slate: e.slate, batch: e.batch } : null };

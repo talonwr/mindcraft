@@ -1087,7 +1087,7 @@ function takeSlates() {
             const B = S.batches[b];
             // a queued screen, a screen-passer waiting for its medium or full, a medium, or a full run (its running chunk
             // ends; what ran is kept, with the paired result so far in the ledger); its extras stop too
-            if (B && mine(b) && !B.extra_of && ['screen-queued', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running'].includes(B.status)) {
+            if (B && mine(b) && !B.extra_of && ['screen-queued', 'screening', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running'].includes(B.status)) {
                 const was = B.status, partial = was === 'full-running' ? paired(b, incG(g).full_batch, seedsOf('full', g)) : was === 'medium-running' ? paired(b, incOf('medium', g), seedsOf('medium', g)) : null;
                 B.status = 'cancelled'; B.cancelled = { at: now(), was, slate: id, ...(partial ? { partial: { n: partial.n, mean: partial.mean, ci: partial.ci, wmean: partial.wmean } } : {}) };
                 for (const x of B.extras ?? []) if (S.batches[x]?.status === 'extra-running') S.batches[x].status = 'extra-cancelled';
