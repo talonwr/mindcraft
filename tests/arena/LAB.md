@@ -10,6 +10,12 @@ history up to that day was fought at 5x / 10x and is archived in `~/red/minecraf
 It is never compared with a 1x fight: a sped-up fight's machine reads `studio@5x` (`workerOf`). The loop started again from a
 fresh state (ids from loop-2000) on a new 1x reference; the old bests had to win their full against it again.
 
+**Production first (`health.js`, 2026-12-30).** The Studio also runs Talon's services, so the loop keeps a health check running
+beside it (every ~22 s: free CPU, memory, Postgres, five services' answer times; `results/loop/health.jsonl`). Four slow reads in
+a row stop the fights within about half a minute, void those since the last good read, and the loop starts again once the Studio
+is well, one step down (`"health": { "steps": [40, 28, 19] }` in `workers.json`); a memory trip steps down too, and 6 hours without trouble
+step back up. No reads for 3 minutes counts as slow. Test: `node tests/arena/health-test.mjs`.
+
 The **primary** is **studio** (the Mac Studio that is also the Mini; at low priority so production comes
 first). It is the only machine for full runs and exams, and runs smokes and replays in a separate checkout. Before it:
 mbp-boss until 2026-12-29, then fighen-vm for a day. Both, and fighen-mac, are retired (Talon) and never contacted.

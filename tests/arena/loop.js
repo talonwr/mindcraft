@@ -44,7 +44,7 @@
 // that group's work in the worker's usual stage order. A state from before the groups is migrated once (migrate()).
 // Combining the groups' best setups into RED's fight code is done by hand, outside the loop (lab.js bests).
 
-import { spawnSync, execFileSync } from 'child_process';
+import { spawn, spawnSync, execFileSync } from 'child_process';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, copyFileSync, renameSync, statSync, unlinkSync } from 'fs';
 import path from 'path';
 import os from 'os';
@@ -53,6 +53,7 @@ import { trials, seedOf, spreadScreenTrials, harnessHash, expectedHarnessHash, v
 import * as SUITE_MOD from './suite.js';
 import { readdirSync } from 'fs';
 import { trialScore, trialScores, NORTH } from './score.js';
+import { verdict as healthVerdict, arenasAt, STEP_UP_MS } from './health.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, '../..');
@@ -431,6 +432,10 @@ function gate(w, busy = false) { // busy: a chunk runs there (memory is then the
         if (h.open) w.host_ok_at = Date.now();
         if (!h.open && (!busy || w.host_closed >= 2)) return { ...h, host: true };
     }
+    if (w.health) { // production's own health there (health.js): slow = its chunk is handed back, the fights since the last good read voided
+        const h = healthOf(w);
+        if (!h.open) { if (h.ok_at) w.host_ok_at = Date.parse(h.ok_at); return { ...h, host: true, health: true }; }
+    }
     try {
         // 'ac' (Talon 2026-12-29: fighen-mac runs all day under the CPU cap): like 'idle' without the no-input rule
         if (w.gate === 'idle' || w.gate === 'ac') {
@@ -482,6 +487,25 @@ function hostGate(w) {
     if (vm_cpus !== undefined && g.min_vm_cpus !== undefined && vm_cpus < g.min_vm_cpus) why.push(`the host's cap leaves ${vm_cpus} CPUs < ${g.min_vm_cpus}`);
     return { open: !why.length, why: why.join(', ') };
 }
+// ---------------- production health (health.js; Talon 2026-12-30) ----------------
+const healthFile = (w) => path.join(STATE_DIR, `health-${w.name}.json`);
+const healthProcs = new Map(); // worker name -> its health.js, over SSH; it ends when this loop does (its stdin closes)
+function healthOf(w) {
+    if (!healthProcs.has(w.name)) {
+        const p = spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', w.ssh, `exec '${process.execPath}' '${path.join(here, 'health.js')}' --out '${healthFile(w)}' --log '${path.join(STATE_DIR, 'health.jsonl')}'`], { stdio: ['pipe', 'ignore', 'inherit'] });
+        healthProcs.set(w.name, p);
+        const gone = (why) => { if (healthProcs.get(w.name) === p) { healthProcs.delete(w.name); if (!stopping) log(`${w.name}: health check ended (${why}): started again at the next poll`); } };
+        p.on('exit', (c, s) => gone(s ?? c)); p.on('error', (e) => gone(e.message)); p.stdin.on('error', () => {});
+    }
+    let h = null; try { h = JSON.parse(readFileSync(healthFile(w), 'utf8')); } catch {}
+    return healthVerdict(h);
+}
+const arenasOf = (w) => w.health ? arenasAt(w.health.steps, S.health?.[w.name]?.step, w.arenas) : w.arenas;
+function stepArenas(w, by, why) {
+    const st = (S.health ??= {})[w.name] ??= { step: 0 }, was = arenasOf(w);
+    st.step = Math.max(0, Math.min((w.health.steps?.length ?? 1) - 1, st.step + by)); st.at = Date.now();
+    log(`${w.name}: ${was} -> ${arenasOf(w)} arenas (${why})`); ledger({ event: 'arenas', worker: w.name, from: was, to: arenasOf(w), why });
+}
 function guardEnv(w) {
     const g = w.guard ?? {}, e = [];
     if (g.min_free_pct) e.push(`GUARD_MIN_FREE=${g.min_free_pct}`);
@@ -511,7 +535,7 @@ function startChunk(w, b, stage, c) {
     const kind = TEST ? ' --kind test' : stage === 'exam' ? ' --kind exam' : '';
     // the Mini's night: its swap baseline, taken before its first arena of the night
     if (w.guard?.swap_mb) { const k = `${w.name}|${nightKey()}`; S.nights[k] ??= {}; if (S.nights[k].swap_base === undefined) S.nights[k].swap_base = memOf(w).swap; }
-    const bulk = `${nodeOf(w)} "$PWD/tests/arena/bulk.js" --batch ${b} --stage ${stage === 'full' ? 'full' : 'screen'} --only-file ${f} --workers ${w.arenas} --first-slot ${w.first_slot ?? 1} ` +
+    const bulk = `${nodeOf(w)} "$PWD/tests/arena/bulk.js" --batch ${b} --stage ${stage === 'full' ? 'full' : 'screen'} --only-file ${f} --workers ${arenasOf(w)} --first-slot ${w.first_slot ?? 1} ` +
         `--time-scale ${w.time_scale ?? time_scale}${seeds}${stage === 'full' ? ` --repeats ${FULL_REPEATS}` : ''} --plan-size ${planSize}${kind}`;
     sh(w, `cd ${wdir(w)} && ${envOf(w)} mkdir -p ${rel} && printf '%s\\n' ${ids} > ${f} && rm -f "$ARENA_HOME/guard-trip.json" && ` +
         `(tests/arena/server.sh status | grep -q '^running' || tests/arena/server.sh start >> ${rel}/loop-${w.name}.log 2>&1) && ` +
@@ -528,7 +552,7 @@ function startChunk(w, b, stage, c) {
     (S.exam_turn ??= {})[w.name] = stage === 'exam'; // --exam-order interleave: what this worker ran last
     // (groups) the fair share: fights handed out per group (its batches, their extras and exam jobs)
     const sg = groupOfBatch(B); if (sg && S.groups[sg]) S.groups[sg].served = (S.groups[sg].served ?? 0) + c.ids.length * (stage === 'full' ? FULL_REPEATS : stage === 'exam' ? EXAM_REPEATS : 1);
-    log(`${w.name}: ${b}${sg ? ` [${sg}]` : ''} ${stage} chunk ${c.n} (${c.ids.length} trials${stage === 'full' ? ` x ${FULL_REPEATS}` : ''}) on ${w.arenas} arenas`);
+    log(`${w.name}: ${b}${sg ? ` [${sg}]` : ''} ${stage} chunk ${c.n} (${c.ids.length} trials${stage === 'full' ? ` x ${FULL_REPEATS}` : ''}) on ${arenasOf(w)} arenas`);
 }
 const bulkAlive = (w) => sh(w, `${envOf(w)} [ -f "$ARENA_HOME/loop-bulk.pid" ] && kill -0 $(cat "$ARENA_HOME/loop-bulk.pid") 2>/dev/null && echo yes || echo no`, { timeout: 20000 }) === 'yes';
 const tripOf = (w) => { try { const t = sh(w, `${envOf(w)} cat "$ARENA_HOME/guard-trip.json" 2>/dev/null || true`, { timeout: 20000 }); return t ? JSON.parse(t) : null; } catch { return null; } };
@@ -1500,6 +1524,7 @@ while (!stopping) {
                 if (trip && Date.parse(trip.at) >= cur.started - 5000) {
                     log(`${w.name}: its guard stopped the arenas: ${trip.reason}`); ledger({ event: 'guard', worker: w.name, reason: trip.reason });
                     if (w.guard?.latch && /memory|swap/.test(trip.reason)) { const k = `${w.name}|${nightKey()}`; S.nights[k] = { ...(S.nights[k] ?? {}), tripped: trip.reason }; }
+                    if (w.health) stepArenas(w, 1, trip.reason);
                     c.state = 'queued'; running.delete(w.name);
                 } else if (!up && (w.lost = (w.lost ?? 0) + 1) < 3) {
                     log(`${w.name}: not reached (${w.lost} of 3 before its chunk is handed back)`); // (2026-12-29) a network blip: the chunk runs on there
@@ -1507,6 +1532,7 @@ while (!stopping) {
                     if (up) stopWorker(w, g.why); else w.needs_clean = true; // (what still runs there is stopped at the next contact, before a new chunk)
                     c.state = 'queued'; running.delete(w.name);
                     log(`${w.name}: ${cur.batch} ${cur.stage} chunk ${cur.n} handed back (${g.why})`);
+                    if (g.health) stepArenas(w, 1, g.why);
                     // (2026-12-29) handed back for its host: the fights that ended after the last good host read were fought
                     // on an overloaded machine (mbp-boss 2026-12-28: RED died in 2-12 s): voided, so the chunk fights them again
                     if (g.host) voidRun(w, cur.batch, cur.stage, c, Math.max(cur.started, w.host_ok_at ?? cur.started), `host over its limits: ${g.why}`);
@@ -1559,7 +1585,7 @@ while (!stopping) {
         if (lastTotal === null || total > lastTotal) { if (lastTotal !== null) S.last_progress = Date.now(); lastTotal = total; }
         hist.push([Date.now(), total]); while (hist.length && hist[0][0] < Date.now() - 3600000) hist.shift();
         const wantWork = Object.values(S.batches).some(B => ['screen-queued', 'screening', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running', 'extra-running', 'exam-running'].includes(B.status));
-        if (!running.size && !wantWork) S.last_progress = Date.now();
+        if (!running.size && (!wantWork || Object.values(gates).some(g => g.health))) S.last_progress = Date.now(); // (waiting for production to be well again is no stall)
         if (Date.now() - S.last_progress > argv['stall-minutes'] * 60000) finish(`no new fight in ${argv['stall-minutes']} min`);
         if ((S.bad_stages ?? 0) >= 3) finish('3 stages in a row failed');
         // new work, then hand it out
@@ -1570,6 +1596,7 @@ while (!stopping) {
         const holding = reloadCheck(); // new code waiting: no new chunks until the running ones end
         const free = holding ? [] : live.filter(w => !running.has(w.name) && gates[w.name]?.open);
         topUp(free.filter(w => w.prefer !== 'full').length + (inFlight(['full-queued', 'full-running']).length ? 0 : free.filter(w => w.prefer === 'full').length));
+        for (const w of free) if (w.health && S.health?.[w.name]?.step && Date.now() - S.health[w.name].at > STEP_UP_MS) stepArenas(w, -1, '6 h without trouble');
         for (const w of free) {
             if (w.cooldown_until && Date.now() < w.cooldown_until) continue;
             const nx = nextChunk(w);
