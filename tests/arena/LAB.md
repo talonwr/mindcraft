@@ -5,7 +5,8 @@ parts move to a new repo, talonwr/agent-laboratory, so any process can be optimi
 
 ## Machines (2026-12-30)
 
-**Real time only (Talon, 2026-12-30).** Every fight runs at 1x, on studio alone, with 40 arenas; no other machine fights. The
+**Real time only (Talon, 2026-12-30).** Every fight runs at 1x, on studio with 40 arenas. Since 9 PM that day
+Talon also lets the old M4 mini (`m4-mini`, 20 arenas, 21:00-08:00) run quick tests and mediums, on trial; no other machine fights. The
 history up to that day was fought at 5x / 10x and is archived in `~/red/minecraft/arena-history-sped-20261230/` (state included).
 It is never compared with a 1x fight: a sped-up fight's machine reads `studio@5x` (`workerOf`). The loop started again from a
 fresh state (ids from loop-2000) on a new 1x reference; the old bests had to win their full against it again.
