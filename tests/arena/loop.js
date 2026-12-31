@@ -53,7 +53,7 @@ import { trials, seedOf, spreadScreenTrials, harnessHash, expectedHarnessHash, v
 import * as SUITE_MOD from './suite.js';
 import { readdirSync } from 'fs';
 import { trialScore, trialScores, NORTH } from './score.js';
-import { verdict as healthVerdict, arenasAt, STEP_UP_MS } from './health.js';
+import { verdict as healthVerdict, arenasAt, trip as healthTrip, STEP_UP_MS } from './health.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, '../..');
@@ -433,8 +433,10 @@ function gate(w, busy = false) { // busy: a chunk runs there (memory is then the
         if (!h.open && (!busy || w.host_closed >= 2)) return { ...h, host: true };
     }
     if (w.health) { // production's own health there (health.js): slow = its chunk is handed back, the fights since the last good read voided
-        const h = healthOf(w);
-        if (!h.open) { if (h.ok_at) w.host_ok_at = Date.parse(h.ok_at); return { ...h, host: true, health: true }; }
+        const h = healthOf(w), hold = S.health?.[w.name]?.hold_until;
+        w.health_bad = h.bad ?? 0; if (h.ok_at) w.health_ok_at = Date.parse(h.ok_at);
+        if (!h.open) return { ...h, health: !h.stale };
+        if (!busy && hold > Date.now()) return { open: false, health: true, why: `resting until ${new Date(hold).toISOString()} after repeated slow spells` };
     }
     try {
         // 'ac' (Talon 2026-12-29: fighen-mac runs all day under the CPU cap): like 'idle' without the no-input rule
@@ -492,7 +494,7 @@ const healthFile = (w) => path.join(STATE_DIR, `health-${w.name}.json`);
 const healthProcs = new Map(); // worker name -> its health.js, over SSH; it ends when this loop does (its stdin closes)
 function healthOf(w) {
     if (!healthProcs.has(w.name)) {
-        const p = spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', w.ssh, `exec '${process.execPath}' '${path.join(here, 'health.js')}' --out '${healthFile(w)}' --log '${path.join(STATE_DIR, 'health.jsonl')}'`], { stdio: ['pipe', 'ignore', 'inherit'] });
+        const p = spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', w.ssh, `${PATHX} ${envOf(w)} exec '${process.execPath}' '${path.join(here, 'health.js')}' --out '${healthFile(w)}' --log '${path.join(STATE_DIR, 'health.jsonl')}' --clean '${wdir(w)}/tests/arena/worker-clean.sh'`], { stdio: ['pipe', 'ignore', 'inherit'] });
         healthProcs.set(w.name, p);
         const gone = (why) => { if (healthProcs.get(w.name) === p) { healthProcs.delete(w.name); if (!stopping) log(`${w.name}: health check ended (${why}): started again at the next poll`); } };
         p.on('exit', (c, s) => gone(s ?? c)); p.on('error', (e) => gone(e.message)); p.stdin.on('error', () => {});
@@ -501,10 +503,11 @@ function healthOf(w) {
     return healthVerdict(h);
 }
 const arenasOf = (w) => w.health ? arenasAt(w.health.steps, S.health?.[w.name]?.step, w.arenas) : w.arenas;
-function stepArenas(w, by, why) {
+function stepArenas(w, by, why) { // by 1: a trip; -1: 6 h without one (back to the reference's own count)
     const st = (S.health ??= {})[w.name] ??= { step: 0 }, was = arenasOf(w);
-    st.step = Math.max(0, Math.min((w.health.steps?.length ?? 1) - 1, st.step + by)); st.at = Date.now();
-    log(`${w.name}: ${was} -> ${arenasOf(w)} arenas (${why})`); ledger({ event: 'arenas', worker: w.name, from: was, to: arenasOf(w), why });
+    if (by > 0) Object.assign(st, healthTrip(st, w.health.steps)); else Object.assign(st, { step: Math.max(0, st.step + by), at: Date.now() });
+    if (by > 0 && st.hold_until) { why += '; resting 2 h'; }
+    log(`${w.name}: ${was} -> ${arenasOf(w)} arenas (${why})`); ledger({ event: 'arenas', worker: w.name, from: was, to: arenasOf(w), hold_until: st.hold_until ?? null, why });
 }
 function guardEnv(w) {
     const g = w.guard ?? {}, e = [];
@@ -1274,7 +1277,7 @@ process.on('uncaughtException', (e) => { log(`error: ${e.stack || e}`); finish('
 // chunk; disabled / removed ones are cleaned and dropped once their chunk is done. The primary's settings apply the same
 // way (2026-12-29: the results live here, not on it); which worker is primary / fulls is read at the start only.
 // A workers.json that does not parse is ignored (logged) until it does.
-const RUNTIME_KEYS = ['server_up', 'idle_since', 'fails', 'cooldown_until', 'pending_push', 'host_seen', 'host_closed', 'host_ok_at', 'lost', 'needs_clean'];
+const RUNTIME_KEYS = ['server_up', 'idle_since', 'fails', 'cooldown_until', 'pending_push', 'host_seen', 'host_closed', 'host_ok_at', 'health_bad', 'health_ok_at', 'lost', 'needs_clean'];
 let workersStamp = (() => { try { return statSync(WORKERS_FILE).mtimeMs; } catch { return 0; } })();
 let workersPending = null; // the parsed new workers.json, until every change in it is applied
 function reloadWorkers(live) {
@@ -1515,7 +1518,7 @@ while (!stopping) {
             const up = g.why !== 'unreachable';
             S.unreachable ??= {}; if (up) delete S.unreachable[w.name]; else S.unreachable[w.name] ??= Date.now();
             if (up && w.pending_push) { try { pushCode(w); w.pending_push = false; stopWorker(w, 'first contact'); } catch (e) { g.open = false; g.why = 'push failed'; } }
-            S.unusable ??= {}; S.unusable_why ??= {}; if (g.open) { delete S.unusable[w.name]; delete S.unusable_why[w.name]; } else { S.unusable[w.name] ??= Date.now(); S.unusable_why[w.name] = g.why; }
+            S.unusable ??= {}; S.unusable_why ??= {}; if (g.open || g.health) { /* (closed for production's health: it comes back, so not down) */ delete S.unusable[w.name]; delete S.unusable_why[w.name]; } else { S.unusable[w.name] ??= Date.now(); S.unusable_why[w.name] = g.why; }
             if (up) { w.lost = 0; if (w.needs_clean) { stopWorker(w, 'back after a lost connection'); w.needs_clean = false; w.server_up = false; } }
             if (cur) {
                 const alive = up && (() => { try { return bulkAlive(w); } catch { return null; } })();
@@ -1524,15 +1527,16 @@ while (!stopping) {
                 if (trip && Date.parse(trip.at) >= cur.started - 5000) {
                     log(`${w.name}: its guard stopped the arenas: ${trip.reason}`); ledger({ event: 'guard', worker: w.name, reason: trip.reason });
                     if (w.guard?.latch && /memory|swap/.test(trip.reason)) { const k = `${w.name}|${nightKey()}`; S.nights[k] = { ...(S.nights[k] ?? {}), tripped: trip.reason }; }
-                    if (w.health) stepArenas(w, 1, trip.reason);
                     c.state = 'queued'; running.delete(w.name);
+                    if (w.health && !/loop is gone/.test(trip.reason)) stepArenas(w, 1, trip.reason);
+                    if (trip.health) voidRun(w, cur.batch, cur.stage, c, Math.max(cur.started, Date.parse(trip.ok_at) || cur.started), trip.reason);
                 } else if (!up && (w.lost = (w.lost ?? 0) + 1) < 3) {
                     log(`${w.name}: not reached (${w.lost} of 3 before its chunk is handed back)`); // (2026-12-29) a network blip: the chunk runs on there
                 } else if (!up || !g.open) {
                     if (up) stopWorker(w, g.why); else w.needs_clean = true; // (what still runs there is stopped at the next contact, before a new chunk)
                     c.state = 'queued'; running.delete(w.name);
                     log(`${w.name}: ${cur.batch} ${cur.stage} chunk ${cur.n} handed back (${g.why})`);
-                    if (g.health) stepArenas(w, 1, g.why);
+                    if (g.health) { stepArenas(w, 1, g.why); voidRun(w, cur.batch, cur.stage, c, Math.max(cur.started, w.health_ok_at ?? cur.started), g.why); }
                     // (2026-12-29) handed back for its host: the fights that ended after the last good host read were fought
                     // on an overloaded machine (mbp-boss 2026-12-28: RED died in 2-12 s): voided, so the chunk fights them again
                     if (g.host) voidRun(w, cur.batch, cur.stage, c, Math.max(cur.started, w.host_ok_at ?? cur.started), `host over its limits: ${g.why}`);
@@ -1541,6 +1545,9 @@ while (!stopping) {
                     // fights are voided the same way and the chunk goes round again (run.js keeps the earlier ones)
                     c.state = 'queued'; running.delete(w.name);
                     voidRun(w, cur.batch, cur.stage, c, Math.max(cur.started, w.host_ok_at ?? cur.started), `host over its limits at the chunk's end (${w.host_seen ? `load ${w.host_seen.load}${w.host_seen.other_cpu !== undefined ? `, other users ${w.host_seen.other_cpu}% CPU` : ''}` : 'host read'})`);
+                } else if (alive === false && w.health_bad >= 1) { // the same for production's health: ended during slow reads
+                    c.state = 'queued'; running.delete(w.name);
+                    voidRun(w, cur.batch, cur.stage, c, Math.max(cur.started, w.health_ok_at ?? cur.started), 'Studio slow at the chunk\'s end');
                 } else if (alive === false) {
                     c.state = 'done'; running.delete(w.name); w.fails = 0;
                     log(`${w.name}: ${cur.batch} ${cur.stage} chunk ${cur.n} finished (${Math.round((Date.now() - cur.started) / 60000)} min)`);

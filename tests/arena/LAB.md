@@ -12,9 +12,11 @@ fresh state (ids from loop-2000) on a new 1x reference; the old bests had to win
 
 **Production first (`health.js`, 2026-12-30).** The Studio also runs Talon's services, so the loop keeps a health check running
 beside it (every ~22 s: free CPU, memory, Postgres, five services' answer times; `results/loop/health.jsonl`). Four slow reads in
-a row stop the fights within about half a minute, void those since the last good read, and the loop starts again once the Studio
-is well, one step down (`"health": { "steps": [40, 28, 19] }` in `workers.json`); a memory trip steps down too, and 6 hours without trouble
-step back up. No reads for 3 minutes counts as slow. Test: `node tests/arena/health-test.mjs`.
+a row (about 90 s) stop the fights (`health.js` does it itself, also when the loop dies). The loop voids those since the last good
+read and starts again once the Studio is well, one step down (`"health": { "steps": [40, 28, 19] }` in `workers.json`); a memory trip steps down too, and 6 hours without trouble
+step back up. A trip at 19, or a third within an hour, rests the lab 2 hours. 3 minutes without reads stops the fights too, without a step.
+Arena counts per time are in the ledger (`arenas`): 40 vs 19 scored +0.022 (CI -0.014..+0.059), so read a close result across a step
+with care. Force a trip: `touch results/loop/health-studio.json.force` (remove it after). Test: `node tests/arena/health-test.mjs`.
 
 The **primary** is **studio** (the Mac Studio that is also the Mini; at low priority so production comes
 first). It is the only machine for full runs and exams, and runs smokes and replays in a separate checkout. Before it:
