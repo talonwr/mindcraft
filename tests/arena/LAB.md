@@ -6,7 +6,7 @@ parts move to a new repo, talonwr/agent-laboratory, so any process can be optimi
 ## Machines (2026-12-30)
 
 **Real time only (Talon, 2026-12-30).** Every fight runs at 1x, on studio with 40 arenas. Since 9 PM that day
-Talon also lets the old M4 mini (`m4-mini`, 20 arenas, 21:00-08:00) run quick tests and mediums, on trial; no other machine fights. The
+Talon also lets the old M4 mini (`m4-mini`, 20 arenas; all day since 2026-12-31) run quick tests and mediums; no other machine fights. The
 history up to that day was fought at 5x / 10x and is archived in `~/red/minecraft/arena-history-sped-20261230/` (state included).
 It is never compared with a 1x fight: a sped-up fight's machine reads `studio@5x` (`workerOf`). The loop started again from a
 fresh state (ids from loop-2000) on a new 1x reference; the old bests had to win their full against it again.
@@ -18,6 +18,15 @@ read and starts again once the Studio is well, one step down (`"health": { "step
 step back up. A trip at 19, or a third within an hour, rests the lab 2 hours. 3 minutes without reads stops the fights too, without a step.
 Arena counts per time are in the ledger (`arenas`): 40 vs 19 scored +0.022 (CI -0.014..+0.059), so read a close result across a step
 with care. Force a trip: `touch results/loop/health-studio.json.force` (remove it after). Test: `node tests/arena/health-test.mjs`.
+
+**One baseline for machines that score alike** (Talon, 2026-12-31). `"scores_as": "studio"` on a worker makes its fights count as studio's:
+they pair with studio's, and the best's quick-test and medium baselines are fought once between them, by whichever is free. m4-mini has it: 1,921
+of the same fights on both differed by -0.003 (CI -0.014..+0.008). Give it only to a worker measured like that, measure again when its
+arenas, server or hardware change, and keep the entry of a retired one (its old fights need it). Full runs and exams stay on the primary.
+
+**No arena waits for a chunk's slowest fight** (Talon, 2026-12-31). `pool.js` runs on each worker; the loop keeps at least two waiting fights an arena
+there, from several chunks, and an arena that is done takes the next six fights of any of them. A code or `workers.json` change stops the
+fights under way and fights them again; finished ones are kept. Tests: `node tests/arena/arena-pool-test.mjs`, `pool-test.mjs`.
 
 The **primary** is **studio** (the Mac Studio that is also the Mini; at low priority so production comes
 first). It is the only machine for full runs and exams, and runs smokes and replays in a separate checkout. Before it:
