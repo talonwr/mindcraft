@@ -106,6 +106,9 @@ const PRIMARY = CFG.workers.find(w => w.primary && !w.disabled); // (fighen-vm s
 // (2026-12-29). Never the primary of today.
 const LEGACY_WORKER = 'mbp-boss';
 const workerNamed = (n) => CFG.workers.find(x => x.name === n && !x.disabled); // (a retired worker is never contacted again)
+// "scores_as" (workers.json): that worker's fights score like the named one's (measured on the same fights), so the two
+// count as one machine: they pair with each other and share one baseline. Keep a retired worker's entry: its old fights need it.
+const classOf = (n) => CFG.workers.find(x => x.name === n)?.scores_as ?? n;
 const PATHX = 'export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin;';
 const nodeOf = (w) => w.node ?? '/opt/homebrew/opt/node@22/bin/node';
 const envOf = (w) => Object.entries({ ARENA_HOME: w.home, ...(w.env ?? {}) }).map(([k, v]) => `export ${k}="${String(v).replace(/^~\//, '$HOME/')}";`).join(' ');
@@ -522,7 +525,7 @@ function guardEnv(w) {
 
 // ---------------- chunks ----------------
 const resDir = (w, b) => `${wdir(w)}/tests/arena/results/${b}`;
-const running = new Map(); // worker name -> { batch, stage, n, started }
+const running = new Map(); // worker name -> { started: the pool's start, backlog: fights no arena has yet, jobs: [{ id, batch, stage, n, started }] }
 function startChunk(w, b, stage, c) {
     const B = S.batches[b];
     const doc = readFileSync(path.join(here, 'batches', `${b}.json`), 'utf8');
@@ -538,26 +541,51 @@ function startChunk(w, b, stage, c) {
     const kind = TEST ? ' --kind test' : stage === 'exam' ? ' --kind exam' : '';
     // the Mini's night: its swap baseline, taken before its first arena of the night
     if (w.guard?.swap_mb) { const k = `${w.name}|${nightKey()}`; S.nights[k] ??= {}; if (S.nights[k].swap_base === undefined) S.nights[k].swap_base = memOf(w).swap; }
-    const bulk = `${nodeOf(w)} "$PWD/tests/arena/bulk.js" --batch ${b} --stage ${stage === 'full' ? 'full' : 'screen'} --only-file ${f} --workers ${arenasOf(w)} --first-slot ${w.first_slot ?? 1} ` +
+    const cur = running.get(w.name), id = `${b}-${stage}-${c.n}-${Date.now()}`;
+    const planned = `${rel}/plan-${stage === 'exam' ? 'exam' : stage === 'full' ? 'full' : 'screen'}.json`;
+    // bulk.js with no workers of its own only plans: it checks the harness, picks the seeds and writes meta.json and the plan
+    const bulk = `${nodeOf(w)} "$PWD/tests/arena/bulk.js" --batch ${b} --stage ${stage === 'full' ? 'full' : 'screen'} --only-file ${f} --workers 0 ` +
         `--time-scale ${w.time_scale ?? time_scale}${seeds}${stage === 'full' ? ` --repeats ${FULL_REPEATS}` : ''} --plan-size ${planSize}${kind}`;
-    sh(w, `cd ${wdir(w)} && ${envOf(w)} mkdir -p ${rel} && printf '%s\\n' ${ids} > ${f} && rm -f "$ARENA_HOME/guard-trip.json" && ` +
-        `(tests/arena/server.sh status | grep -q '^running' || tests/arena/server.sh start >> ${rel}/loop-${w.name}.log 2>&1) && ` +
-        `(nohup ${bulk} >> ${rel}/loop-${w.name}.log 2>&1 & echo $! > "$ARENA_HOME/loop-bulk.pid") && sleep 1 && ` +
+    const job = `const fs=require('fs'),[id,batch,plan,out,settings,dir]=process.argv.slice(1),p=require('path').resolve;fs.writeFileSync(dir+'/jobs/'+id+'.tmp',JSON.stringify({id,batch,plan:JSON.parse(fs.readFileSync(plan,'utf8')),out:p(out),settings:p(settings)}));fs.renameSync(dir+'/jobs/'+id+'.tmp',dir+'/jobs/'+id+'.json')`;
+    const alive = `{ [ -f "$ARENA_HOME/loop-bulk.pid" ] && kill -0 $(cat "$ARENA_HOME/loop-bulk.pid") 2>/dev/null; }`;
+    // a pool that ended with chunks in hand is the next poll's to sort out (its guard-trip.json must survive until then)
+    const first = cur ? `${alive} || { echo "the pool ended" >&2; exit 9; }`
+        : `if ${alive}; then echo "a pool the loop does not know is running" >&2; exit 8; fi; rm -rf "$ARENA_HOME/pool"; rm -f "$ARENA_HOME/guard-trip.json"`;
+    const start = cur ? 'true' : `(POOL_FIRST_SLOT=${w.first_slot ?? 1} POOL_MAX_SLOTS=${w.arenas} nohup ${nodeOf(w)} "$PWD/tests/arena/pool.js" > "$ARENA_HOME/pool.log" 2>&1 & echo $! > "$ARENA_HOME/loop-bulk.pid") && sleep 1 && ` +
         `( [ -f "$ARENA_HOME/loop-guard.pid" ] && kill $(cat "$ARENA_HOME/loop-guard.pid") 2>/dev/null; true ) && ` +
         `(nohup env ${guardEnv(w)} tests/arena/worker-guard.sh > /dev/null 2>&1 &) && ` +
-        (w.caffeinate ? `(nohup caffeinate -i -w $(cat "$ARENA_HOME/loop-bulk.pid") >/dev/null 2>&1 & echo $! > "$ARENA_HOME/loop-caff.pid"); ` : '') + 'true', { timeout: 240000 });
+        (w.caffeinate ? `(nohup caffeinate -i -w $(cat "$ARENA_HOME/loop-bulk.pid") >/dev/null 2>&1 & echo $! > "$ARENA_HOME/loop-caff.pid"); ` : '') + 'true';
+    sh(w, `cd ${wdir(w)} && ${envOf(w)} ${first}; mkdir -p ${rel} "$ARENA_HOME/pool/jobs" && printf '%s\\n' ${ids} > ${f} && rm -f ${planned} && ` +
+        `(tests/arena/server.sh status | grep -q '^running' || tests/arena/server.sh start >> ${rel}/loop-${w.name}.log 2>&1) && ` +
+        `{ ${bulk} >> ${rel}/loop-${w.name}.log 2>&1; [ -s ${planned} ]; } && echo ${arenasOf(w)} > "$ARENA_HOME/pool/arenas" && ` +
+        `${nodeOf(w)} -e "${job}" ${id} ${b} ${planned} ${rel}/${stage === 'exam' ? 'exam' : 'trials'}.jsonl tests/arena/batches/${b}.json "$ARENA_HOME/pool" && ${start}`, { timeout: 240000 });
     c.state = 'running'; c.worker = w.name; c.started = now(); c.merged = false;
     B.workers = [...new Set([...(B.workers ?? []), w.name])];
     if (stage === 'screen' && B.status === 'screen-queued') B.status = 'screening';
     if (stage === 'medium' && B.status === 'medium-queued') { B.status = 'medium-running'; B.medium_started ??= now(); }
     if (stage === 'full' && B.status === 'full-queued') { B.status = 'full-running'; B.full_started ??= now(); }
-    running.set(w.name, { batch: b, stage, n: c.n, started: Date.now() });
+    const fights = c.ids.length * (stage === 'full' ? FULL_REPEATS : stage === 'exam' ? EXAM_REPEATS : 1), R = cur ?? { started: Date.now(), backlog: 0, jobs: [] };
+    R.jobs.push({ id, batch: b, stage, n: c.n, started: Date.now() }); R.backlog += fights; running.set(w.name, R);
     (S.exam_turn ??= {})[w.name] = stage === 'exam'; // --exam-order interleave: what this worker ran last
     // (groups) the fair share: fights handed out per group (its batches, their extras and exam jobs)
-    const sg = groupOfBatch(B); if (sg && S.groups[sg]) S.groups[sg].served = (S.groups[sg].served ?? 0) + c.ids.length * (stage === 'full' ? FULL_REPEATS : stage === 'exam' ? EXAM_REPEATS : 1);
+    const sg = groupOfBatch(B); if (sg && S.groups[sg]) S.groups[sg].served = (S.groups[sg].served ?? 0) + fights;
     log(`${w.name}: ${b}${sg ? ` [${sg}]` : ''} ${stage} chunk ${c.n} (${c.ids.length} trials${stage === 'full' ? ` x ${FULL_REPEATS}` : ''}) on ${arenasOf(w)} arenas`);
 }
-const bulkAlive = (w) => sh(w, `${envOf(w)} [ -f "$ARENA_HOME/loop-bulk.pid" ] && kill -0 $(cat "$ARENA_HOME/loop-bulk.pid") 2>/dev/null && echo yes || echo no`, { timeout: 20000 }) === 'yes';
+// the worker's pool: { alive, done: ids of finished jobs, unassigned: fights no arena has taken yet }
+function poolOf(w) {
+    const [alive, status, ...done] = sh(w, `${envOf(w)} [ -f "$ARENA_HOME/loop-bulk.pid" ] && kill -0 $(cat "$ARENA_HOME/loop-bulk.pid") 2>/dev/null && echo yes || echo no; cat "$ARENA_HOME/pool/status.json" 2>/dev/null || printf '{}'; echo; ls "$ARENA_HOME/pool/done" 2>/dev/null || true`, { timeout: 20000 }).split('\n');
+    let st = {}; try { st = JSON.parse(status); } catch {}
+    return { alive: alive === 'yes', unassigned: st.unassigned, done: new Set(done.map(x => x.trim()).filter(x => x.endsWith('.json')).map(x => x.slice(0, -5))) };
+}
+const chunkOf = (j) => S.batches[j.batch].stages[j.stage].chunks[j.n];
+// every chunk the worker has goes back to the queue; what it already fought of them is kept (merge, and run.js / pool.js skip it)
+function handBack(w, why) {
+    const cur = running.get(w.name); if (!cur) return [];
+    for (const j of cur.jobs) { chunkOf(j).state = 'queued'; try { S.batches[j.batch].exam_of ? mergeExam(j.batch) : merge(j.batch); } catch (e) { log(`${j.batch}: merge failed: ${e.message.split('\n')[0]}`); } }
+    running.delete(w.name);
+    log(`${w.name}: ${cur.jobs.map(j => `${j.batch} ${j.stage} chunk ${j.n}`).join(', ') || 'nothing'} handed back (${why})`);
+    return cur.jobs;
+}
 const tripOf = (w) => { try { const t = sh(w, `${envOf(w)} cat "$ARENA_HOME/guard-trip.json" 2>/dev/null || true`, { timeout: 20000 }); return t ? JSON.parse(t) : null; } catch { return null; } };
 
 // ---------------- results: pull, merge into the primary, score ----------------
@@ -566,7 +594,7 @@ const tripOf = (w) => { try { const t = sh(w, `${envOf(w)} cat "$ARENA_HOME/guar
 const lineId = (r) => `${r.at}|${r.trial_id}|${r.slot}`;
 const lineKey = (r) => `${r.trial_id}|${r.seed}|${r.repeat}`;
 // (2026-12-30, Talon: real time) a sped-up fight counts as another machine's (studio@5x), so it never pairs with one at 1x
-const workerOf = (r) => (r.worker ?? LEGACY_WORKER) + ((r.time_scale ?? 1) === 1 ? '' : `@${r.time_scale}x`);
+const workerOf = (r) => classOf(r.worker ?? LEGACY_WORKER) + ((r.time_scale ?? 1) === 1 ? '' : `@${r.time_scale}x`);
 const writeLines = (f, ls) => { writeFileSync(f + '.tmp', ls.map(l => JSON.stringify(l)).join('\n') + (ls.length ? '\n' : '')); renameSync(f + '.tmp', f); }; // (this copy is the history: never half-written)
 function merge(b) {
     const B = S.batches[b], union = new Map();
@@ -706,7 +734,7 @@ function covered(owner, stage, workers, g = null) {
     O.gaveup ??= {};
     let ok = true; const exp = expectedKeys(stage, g);
     const idOf = (k) => k.split('|').slice(0, 5).join('|');
-    for (let copy = 0; copy < copiesOf(stage); copy++) for (const lines of [linesOfCopy(owner, copy)]) for (const wn of workers) {
+    for (let copy = 0; copy < copiesOf(stage); copy++) for (const lines of [linesOfCopy(owner, copy)]) for (const wn of new Set(workers.map(classOf))) {
         const gk = `${stage}|${g ? `${g}|` : ''}${wn}${copy ? `|copy${copy}` : ''}`;
         const any = (O.extras ?? []).map(x => S.batches[x]).filter(x => x && x.only === wn && x.xstage === stage && (x.copy ?? 0) === copy);
         const pending = new Set(any.filter(x => x.status === 'extra-running').flatMap(x => x.stages[stage].chunks.filter(c => c.state !== 'done' || !c.merged).flatMap(c => c.ids)));
@@ -737,9 +765,12 @@ function covered(owner, stage, workers, g = null) {
 // extras were failed and made again about every hour (2026-12-29 07:22-12:34Z). --extra-timeout-min is now 60.
 const downFor = (wn) => { const w = live.find(x => x.name === wn), t = S.unusable?.[wn]; return !w ? Infinity : t ? Date.now() - t : 0; };
 const stranded = (wn) => downFor(wn) >= (argv['extra-timeout-min'] ?? 60) * 60000;
+// an extra may run on any worker that scores like the one it names; a full's only on that one
+const takesExtra = (X, wn) => X.xstage === 'full' ? X.only === wn : classOf(X.only) === classOf(wn);
+const strandedX = (X) => { const ws = live.filter(w => takesExtra(X, w.name)); return ws.length ? ws.every(w => stranded(w.name)) : stranded(X.only); };
 function failStranded() {
     for (const X of Object.values(S.batches)) {
-        if (!X.extra_of || X.exam_of || X.status !== 'extra-running' || !stranded(X.only)) continue;
+        if (!X.extra_of || X.exam_of || X.status !== 'extra-running' || !strandedX(X)) continue;
         X.status = 'extra-failed'; X.failed = { at: now(), why: `${X.only} ${downFor(X.only) === Infinity ? 'not a worker of this run' : `unusable for ${Math.round(downFor(X.only) / 60000)} min (${S.unusable_why?.[X.only] ?? 'gate closed'})`}` };
         ledger({ event: 'extra-failed', batch: X.id, of: X.extra_of, worker: X.only, why: X.failed.why }); log(`${X.id}: failed (${X.failed.why}); ${X.extra_of}'s fights there are compared without it`);
     }
@@ -748,7 +779,7 @@ function failStranded() {
 // unless a re-run of its medium baseline set medium_batch (retest_baseline, 2026-12-28)
 const incG = (g) => S.groups[g].incumbent;
 const incOf = (stage, g) => stage === 'full' ? incG(g).full_batch : stage === 'medium' ? incG(g).medium_batch ?? incG(g).screen_batch : incG(g).screen_batch;
-const incPending = (stage, workers, g) => (S.batches[incOf(stage, g)]?.extras ?? []).some(x => S.batches[x]?.status === 'extra-running' && (S.batches[x].xstage ?? stage) === stage && (!S.batches[x].xgroup || S.batches[x].xgroup === g) && (!workers || workers.includes(S.batches[x].only)));
+const incPending = (stage, workers, g) => (S.batches[incOf(stage, g)]?.extras ?? []).some(x => S.batches[x]?.status === 'extra-running' && (S.batches[x].xstage ?? stage) === stage && (!S.batches[x].xgroup || S.batches[x].xgroup === g) && (!workers || workers.some(wn => classOf(wn) === classOf(S.batches[x].only))));
 function scoreJs(b, vs) { // score.js's own view, for the ledger (it reads every line of the batch: screen + full)
     const r = spawnSync(process.execPath, [path.join(here, 'score.js'), '--batch', b, '--vs', vs, '--json'], { encoding: 'utf8', timeout: 120000 });
     try { const j = JSON.parse(r.stdout); return { score: j.score, vs_score: j.vs_score, paired: j.paired, mean_diff: j.mean_diff, ci95: j.ci95 }; } catch { return null; }
@@ -994,7 +1025,7 @@ function nextChunk(w) {
     const extras = [], exams = [], per = {}, reruns = []; let baseline = null;
     for (const B of Object.values(S.batches)) {
         if (B.exam_of) { if (B.status === 'exam-running' && B.only === w.name) for (const c of B.stages.exam.chunks) if (c.state === 'queued') exams.push([B.id, 'exam', c]); continue; }
-        if (B.extra_of) { if (B.status === 'extra-running' && B.only === w.name) for (const [stage, st] of Object.entries(B.stages)) for (const c of st.chunks) if (c.state === 'queued') extras.push([B.id, stage, c]); continue; }
+        if (B.extra_of) { if (B.status === 'extra-running' && takesExtra(B, w.name)) for (const [stage, st] of Object.entries(B.stages)) for (const c of st.chunks) if (c.state === 'queued') extras.push([B.id, stage, c]); continue; }
         if (B.baseline) { if (['screen-queued', 'screening'].includes(B.status)) for (const c of B.stages.screen.chunks) if (c.state === 'queued') baseline ??= [B.id, 'screen', c]; continue; }
         const g = B.group; if (!g || !GR[g]) continue;
         if (B.retest_best) { if (['full-queued', 'full-running'].includes(B.status)) for (const c of B.stages.full.chunks) if (c.state === 'queued') reruns.push([B.id, 'full', c]); continue; }
@@ -1231,7 +1262,7 @@ function takeRequests() {
         save();
     }
 }
-// New code on origin/combat-climb (a merged piece): stop handing out chunks, let the running ones finish, fast-forward
+// New code on origin/combat-climb (a merged piece): hand the running chunks back, fast-forward
 // this checkout and exit 75; arena-loop.sh starts the loop again on the new commit (state resumes).
 let lastFetch = 0;
 function reloadCheck() {
@@ -1241,18 +1272,19 @@ function reloadCheck() {
         try {
             git('fetch', '-q', 'origin', 'combat-climb');
             const remote = git('rev-parse', 'origin/combat-climb');
-            if (remote !== COMMIT && git('merge-base', '--is-ancestor', COMMIT, remote) === '') { S.reload_to = remote; log(`new code on origin/combat-climb (${remote.slice(0, 7)}): finishing the running chunks, then reloading`); }
+            if (remote !== COMMIT && git('merge-base', '--is-ancestor', COMMIT, remote) === '') { S.reload_to = remote; log(`new code on origin/combat-climb (${remote.slice(0, 7)}): reloading`); }
         } catch (e) { if (!/is-ancestor/.test(String(e))) log(`reload check: ${String(e.message).split('\n')[0]}`); }
     }
     if (!S.reload_to) return false;
-    if (running.size) return true; // no new chunks meanwhile
+    // the arenas never all stand empty now, so the fights under way are stopped (and fought again) instead of waited for
     try {
         if (git('status', '--porcelain', '--untracked-files=no')) throw new Error('the checkout has local changes');
         git('merge', '-q', '--ff-only', S.reload_to);
     } catch (e) { log(`reload failed (${e.message.split('\n')[0]}): carrying on with ${COMMIT.slice(0, 7)}`); delete S.reload_to; lastFetch = Date.now() + 55 * 60000; return false; }
     event({ event: 'reload', from: COMMIT, to: S.reload_to }); ledger({ event: 'reload', from: COMMIT, to: S.reload_to });
-    log(`reloading on ${S.reload_to.slice(0, 7)}`); delete S.reload_to; save();
-    for (const w of WORKERS) if (reach(w)) stopWorker(w, 'reload');
+    log(`reloading on ${S.reload_to.slice(0, 7)}`); delete S.reload_to;
+    for (const w of WORKERS) if (reach(w)) { stopWorker(w, 'reload'); handBack(w, 'reload'); }
+    save();
     process.exit(75);
 }
 
@@ -1272,9 +1304,9 @@ process.on('uncaughtException', (e) => { log(`error: ${e.stack || e}`); finish('
 
 // ---------------- workers.json, re-read between chunks ----------------
 // workers.json is read again whenever it changes (mtime); a worker's new settings (arenas, time_scale, gates, env, ...)
-// apply only while no chunk of ours runs there (a running chunk finishes as it was started; then its arenas are
-// cleaned and the next chunk starts with the new settings). Added / enabled workers get the code before their first
-// chunk; disabled / removed ones are cleaned and dropped once their chunk is done. The primary's settings apply the same
+// apply at the next poll: its arenas are cleaned, its chunks go back to the queue (the fights done are kept) and start
+// again with the new settings. Added / enabled workers get the code before their first chunk; disabled / removed ones are
+// cleaned and dropped. The primary's settings apply the same
 // way (2026-12-29: the results live here, not on it); which worker is primary / fulls is read at the start only.
 // A workers.json that does not parse is ignored (logged) until it does.
 const RUNTIME_KEYS = ['server_up', 'idle_since', 'fails', 'cooldown_until', 'pending_push', 'host_seen', 'host_closed', 'host_ok_at', 'health_bad', 'health_ok_at', 'lost', 'needs_clean'];
@@ -1287,11 +1319,10 @@ function reloadWorkers(live) {
         try {
             const doc = JSON.parse(readFileSync(WORKERS_FILE, 'utf8'));
             if (!Array.isArray(doc.workers) || doc.workers.some(w => !w?.name || !w.ssh || !w.dir)) throw new Error('workers[] needs name, ssh, dir');
-            workersPending = doc; log('workers.json changed: applying each worker\'s change between its chunks');
+            workersPending = doc; log('workers.json changed: applying each worker\'s change');
         } catch (e) { log(`workers.json changed but not usable (${e.message}): keeping the workers as they are`); return; }
     }
     if (!workersPending) return;
-    let left = 0;
     const names = new Set([...workersPending.workers.map(w => w.name), ...live.map(w => w.name)]);
     for (const name of names) {
         const nw = workersPending.workers.find(w => w.name === name), i = live.findIndex(w => w.name === name), old = live[i];
@@ -1299,7 +1330,7 @@ function reloadWorkers(live) {
         const want = nw && wanted(nw);
         if (old && want && strip(old) === strip(nw)) continue; // unchanged
         if (!old && !want) continue;
-        if (old && running.has(name)) { left++; continue; } // after its chunk
+        if (old && running.has(name)) { stopWorker(old, 'workers.json changed'); old.server_up = false; handBack(old, 'workers.json changed'); }
         if (old && old.server_up) { stopWorker(old, 'workers.json changed'); old.server_up = false; }
         const k = CFG.workers.findIndex(w => w.name === name);
         if (nw) { if (k >= 0) CFG.workers[k] = nw; else CFG.workers.push(nw); } // merge() / batchMeta() look workers up here
@@ -1316,7 +1347,7 @@ function reloadWorkers(live) {
         log(`${name}: ${old ? `settings from workers.json (${d.join(', ')}): ${nw.arenas} arenas at ${nw.time_scale ?? time_scale}x` : `added from workers.json: ${nw.arenas} arenas at ${nw.time_scale ?? time_scale}x`}`);
         ledger({ event: 'worker', worker: name, change: old ? 'updated' : 'added', fields: d, arenas: nw.arenas, time_scale: nw.time_scale ?? time_scale });
     }
-    if (!left) workersPending = null;
+    workersPending = null;
 }
 
 // (lab) the exam, once, for each group's incumbent this state has when it first runs this code (vs the incumbent
@@ -1384,6 +1415,12 @@ function rechunk(st, ids, stage) {
     const done = st.chunks.filter(c => c.state === 'done');
     const fresh = chunksOf(ids, argv[`${stage}-chunk`]);
     st.chunks = [...done, ...fresh].map((c, i) => ({ ...c, n: i }));
+}
+// a worker that now shares another's baseline ("scores_as"): its own baseline fights still queued are not needed
+function dropShared() {
+    const gone = Object.values(S.batches).filter(X => X.extra_of && !X.exam_of && X.status === 'extra-running' && X.xstage !== 'full' && classOf(X.only) !== X.only);
+    for (const X of gone) X.status = 'extra-cancelled';
+    if (gone.length) { ledger({ event: 'baseline-shared', stopped: gone.map(X => X.id) }); log(`baseline shared: ${gone.map(X => `${X.id} (${X.only})`).join(', ')} not needed`); }
 }
 function respread() {
     for (const g of GROUP_NAMES) {
@@ -1462,7 +1499,7 @@ for (const B of Object.values(S.batches)) for (const st of Object.values(B.stage
 if (argv.plan) {
     if (!S.groups) migrate();
     for (const g of GROUP_NAMES) if (!S.groups[g]) S.groups[g] = newGroupState(g, S.incumbent);
-    respread(); moveFulls();
+    dropShared(); respread(); moveFulls();
     if (argv['take-slates']) takeSlates(); // (--take-slates: the copy's pending slates too, as the first tick would)
     groupExams(); topUp(Number(argv['open-screeners'] ?? 1)); liftIdle();
     for (const g of GROUP_NAMES) { // the incumbent's coverage, as the tick does (every worker in workers.json)
@@ -1499,6 +1536,7 @@ for (const g of GROUP_NAMES) if (!S.groups[g]) { // a group added to groups.json
     const first = S.incumbent ?? { id: REF, screen_batch: Object.values(S.batches).find(B => B.baseline)?.id, full_batch: REF, settings: refDoc.settings };
     S.groups[g] = newGroupState(g, first); ledger({ event: 'group-added', group: g, from_incumbent: first.id }); log(`group ${g}: new, from ${first.id}`);
 }
+dropShared();
 respread();
 moveFulls();
 groupExams();
@@ -1521,41 +1559,45 @@ while (!stopping) {
             S.unusable ??= {}; S.unusable_why ??= {}; if (g.open || g.health) { /* (closed for production's health: it comes back, so not down) */ delete S.unusable[w.name]; delete S.unusable_why[w.name]; } else { S.unusable[w.name] ??= Date.now(); S.unusable_why[w.name] = g.why; }
             if (up) { w.lost = 0; if (w.needs_clean) { stopWorker(w, 'back after a lost connection'); w.needs_clean = false; w.server_up = false; } }
             if (cur) {
-                const alive = up && (() => { try { return bulkAlive(w); } catch { return null; } })();
+                const pool = up ? (() => { try { return poolOf(w); } catch { return null; } })() : null;
                 const trip = up ? tripOf(w) : null;
-                const c = S.batches[cur.batch].stages[cur.stage].chunks[cur.n];
+                const voidAll = (jobs, ok_at, why) => { for (const j of jobs) voidRun(w, j.batch, j.stage, chunkOf(j), Math.max(j.started, ok_at || j.started), why); };
+                if (Number.isFinite(pool?.unassigned)) cur.backlog = pool.unassigned;
                 if (trip && Date.parse(trip.at) >= cur.started - 5000) {
                     log(`${w.name}: its guard stopped the arenas: ${trip.reason}`); ledger({ event: 'guard', worker: w.name, reason: trip.reason });
                     if (w.guard?.latch && /memory|swap/.test(trip.reason)) { const k = `${w.name}|${nightKey()}`; S.nights[k] = { ...(S.nights[k] ?? {}), tripped: trip.reason }; }
-                    c.state = 'queued'; running.delete(w.name);
+                    const jobs = handBack(w, trip.reason);
                     if (w.health && !/loop is gone/.test(trip.reason)) stepArenas(w, 1, trip.reason);
-                    if (trip.health) voidRun(w, cur.batch, cur.stage, c, Math.max(cur.started, Date.parse(trip.ok_at) || cur.started), trip.reason);
+                    if (trip.health) voidAll(jobs, Date.parse(trip.ok_at), trip.reason);
                 } else if (!up && (w.lost = (w.lost ?? 0) + 1) < 3) {
-                    log(`${w.name}: not reached (${w.lost} of 3 before its chunk is handed back)`); // (2026-12-29) a network blip: the chunk runs on there
+                    log(`${w.name}: not reached (${w.lost} of 3 before its chunks are handed back)`); // (2026-12-29) a network blip: the chunks run on there
                 } else if (!up || !g.open) {
                     if (up) stopWorker(w, g.why); else w.needs_clean = true; // (what still runs there is stopped at the next contact, before a new chunk)
-                    c.state = 'queued'; running.delete(w.name);
-                    log(`${w.name}: ${cur.batch} ${cur.stage} chunk ${cur.n} handed back (${g.why})`);
-                    if (g.health) { stepArenas(w, 1, g.why); voidRun(w, cur.batch, cur.stage, c, Math.max(cur.started, w.health_ok_at ?? cur.started), g.why); }
+                    const jobs = handBack(w, g.why);
+                    if (g.health) { stepArenas(w, 1, g.why); voidAll(jobs, w.health_ok_at, g.why); }
                     // (2026-12-29) handed back for its host: the fights that ended after the last good host read were fought
-                    // on an overloaded machine (mbp-boss 2026-12-28: RED died in 2-12 s): voided, so the chunk fights them again
-                    if (g.host) voidRun(w, cur.batch, cur.stage, c, Math.max(cur.started, w.host_ok_at ?? cur.started), `host over its limits: ${g.why}`);
-                } else if (alive === false && w.host_closed >= 1) {
-                    // ended while the host read over its limits once (the second read would have handed it back): its last
-                    // fights are voided the same way and the chunk goes round again (run.js keeps the earlier ones)
-                    c.state = 'queued'; running.delete(w.name);
-                    voidRun(w, cur.batch, cur.stage, c, Math.max(cur.started, w.host_ok_at ?? cur.started), `host over its limits at the chunk's end (${w.host_seen ? `load ${w.host_seen.load}${w.host_seen.other_cpu !== undefined ? `, other users ${w.host_seen.other_cpu}% CPU` : ''}` : 'host read'})`);
-                } else if (alive === false && w.health_bad >= 1) { // the same for production's health: ended during slow reads
-                    c.state = 'queued'; running.delete(w.name);
-                    voidRun(w, cur.batch, cur.stage, c, Math.max(cur.started, w.health_ok_at ?? cur.started), 'Studio slow at the chunk\'s end');
-                } else if (alive === false) {
-                    c.state = 'done'; running.delete(w.name); w.fails = 0;
-                    log(`${w.name}: ${cur.batch} ${cur.stage} chunk ${cur.n} finished (${Math.round((Date.now() - cur.started) / 60000)} min)`);
+                    // on an overloaded machine (mbp-boss 2026-12-28: RED died in 2-12 s): voided, so the chunks fight them again
+                    if (g.host) voidAll(jobs, w.host_ok_at, `host over its limits: ${g.why}`);
+                } else if (pool) {
+                    for (const j of cur.jobs.filter(j => pool.done.has(j.id))) {
+                        const c = chunkOf(j);
+                        cur.jobs.splice(cur.jobs.indexOf(j), 1);
+                        // ended while the host or production read over its limits once (another read would have handed it back):
+                        // its last fights are voided the same way and the chunk goes round again (the earlier ones are kept)
+                        if (w.host_closed >= 1 || w.health_bad >= 1) {
+                            c.state = 'queued';
+                            if (w.host_closed >= 1) voidAll([j], w.host_ok_at, 'host over its limits at the chunk\'s end'); else voidAll([j], w.health_ok_at, 'Studio slow at the chunk\'s end');
+                        } else { c.state = 'done'; w.fails = 0; log(`${w.name}: ${j.batch} ${j.stage} chunk ${j.n} finished (${Math.round((Date.now() - j.started) / 60000)} min)`); }
+                    }
+                    if (!pool.alive) { // it ends by itself only with nothing left to fight
+                        if (cur.jobs.length) { stopWorker(w, 'its pool ended'); handBack(w, 'its pool ended'); w.server_up = false; w.fails = (w.fails ?? 0) + 1; if (w.fails >= 3) w.cooldown_until = Date.now() + 15 * 60000; }
+                        else running.delete(w.name);
+                    }
                 }
             }
         }
         // merge what ran, then finish stages
-        const active = new Set([...running.values()].map(r => r.batch));
+        const active = new Set([...running.values()].flatMap(r => r.jobs.map(j => j.batch)));
         for (const B of Object.values(S.batches)) for (const [stage, st] of Object.entries(B.stages)) if (st.chunks.some(c => c.state === 'done' && !c.merged)) { active.add(B.id); }
         let total = 0;
         for (const b of active) {
@@ -1592,7 +1634,8 @@ while (!stopping) {
         if (lastTotal === null || total > lastTotal) { if (lastTotal !== null) S.last_progress = Date.now(); lastTotal = total; }
         hist.push([Date.now(), total]); while (hist.length && hist[0][0] < Date.now() - 3600000) hist.shift();
         const wantWork = Object.values(S.batches).some(B => ['screen-queued', 'screening', 'waiting', 'medium-queued', 'medium-running', 'waiting-full', 'full-queued', 'full-running', 'extra-running', 'exam-running'].includes(B.status));
-        if (!running.size && (!wantWork || Object.values(gates).some(g => g.health))) S.last_progress = Date.now(); // (waiting for production to be well again is no stall)
+        const fighting = [...running.values()].some(r => r.jobs.length);
+        if (!fighting && (!wantWork || Object.values(gates).some(g => g.health))) S.last_progress = Date.now(); // (waiting for production to be well again is no stall)
         if (Date.now() - S.last_progress > argv['stall-minutes'] * 60000) finish(`no new fight in ${argv['stall-minutes']} min`);
         if ((S.bad_stages ?? 0) >= 3) finish('3 stages in a row failed');
         // new work, then hand it out
@@ -1600,21 +1643,28 @@ while (!stopping) {
         // (2026-12-29) again here: a worker whose chunk ended in this very tick gets its workers.json change now. Applied only
         // at the top of a tick, a busy worker got its next chunk first and the change never landed (fighen-mac, 20 min)
         reloadWorkers(live);
-        const holding = reloadCheck(); // new code waiting: no new chunks until the running ones end
-        const free = holding ? [] : live.filter(w => !running.has(w.name) && gates[w.name]?.open);
+        reloadCheck();
+        // a worker gets more chunks while fewer than two fights an arena wait there, so no arena stands empty between chunks
+        const thirsty = (w) => (running.get(w.name)?.backlog ?? 0) < 2 * arenasOf(w);
+        const free = live.filter(w => gates[w.name]?.open && thirsty(w));
         topUp(free.filter(w => w.prefer !== 'full').length + (inFlight(['full-queued', 'full-running']).length ? 0 : free.filter(w => w.prefer === 'full').length));
         for (const w of free) if (w.health && S.health?.[w.name]?.step && Date.now() - S.health[w.name].at > STEP_UP_MS) stepArenas(w, -1, '6 h without trouble');
         for (const w of free) {
             if (w.cooldown_until && Date.now() < w.cooldown_until) continue;
-            const nx = nextChunk(w);
-            if (!nx) { if (w.server_up && Date.now() - (w.idle_since ??= Date.now()) > 10 * 60000) { stopWorker(w, 'nothing to run'); w.server_up = false; } continue; }
-            const [b, stage, c] = nx;
-            try { ensureCode(w); startChunk(w, b, stage, c); w.server_up = true; w.idle_since = null; w.fails = 0; S.start_fails = 0; }
-            catch (e) {
-                c.state = 'queued'; w.fails = (w.fails ?? 0) + 1; S.start_fails = (S.start_fails ?? 0) + 1;
-                log(`${w.name}: start failed (${w.fails}): ${e.message.split('\n')[0]}`); stopWorker(w, 'start failed');
-                if (w.fails >= 3) { w.cooldown_until = Date.now() + 15 * 60000; log(`${w.name}: 3 failed starts: resting 15 min`); }
-                if (S.start_fails >= 9) finish('9 failed chunk starts in a row');
+            for (let k = 0; k < 6 && thirsty(w); k++) {
+                const nx = nextChunk(w);
+                if (!nx) { if (running.get(w.name)?.jobs.length) break; if (w.server_up && Date.now() - (w.idle_since ??= Date.now()) > 10 * 60000) { running.delete(w.name); stopWorker(w, 'nothing to run'); w.server_up = false; } break; }
+                const [b, stage, c] = nx;
+                try { ensureCode(w); startChunk(w, b, stage, c); w.server_up = true; w.idle_since = null; w.fails = 0; S.start_fails = 0; }
+                catch (e) {
+                    c.state = 'queued';
+                    if (running.has(w.name)) { log(`${w.name}: ${b} ${stage} chunk ${c.n} not queued: ${e.message.split('\n')[0]}`); break; } // the ones it has fight on
+                    w.fails = (w.fails ?? 0) + 1; S.start_fails = (S.start_fails ?? 0) + 1;
+                    log(`${w.name}: start failed (${w.fails}): ${e.message.split('\n')[0]}`); stopWorker(w, 'start failed');
+                    if (w.fails >= 3) { w.cooldown_until = Date.now() + 15 * 60000; log(`${w.name}: 3 failed starts: resting 15 min`); }
+                    if (S.start_fails >= 9) finish('9 failed chunk starts in a row');
+                    break;
+                }
             }
         }
         // workers whose gate closed with no chunk: make sure nothing of ours runs there (once)
@@ -1622,10 +1672,10 @@ while (!stopping) {
         const rate = hist.length > 1 && hist.at(-1)[0] - hist[0][0] > 300000 ? Math.round((hist.at(-1)[1] - hist[0][1]) / ((hist.at(-1)[0] - hist[0][0]) / 3600000)) : null;
         S.rate_last_hour = rate; S.errors = 0; S.rng = rngState; save();
         const q = (st) => Object.values(S.batches).reduce((n, B) => n + (B.stages[st]?.chunks.filter(c => c.state === 'queued').length ?? 0), 0);
-        log(`${total} loop fights${rate !== null ? `, ${rate}/h last hour` : ''}; running ${[...running].map(([k, v]) => `${k}:${v.batch}/${v.stage}#${v.n}`).join(' ') || '-'}; queued chunks screen ${q('screen')} medium ${q('medium')} full ${q('full')}${q('exam') ? ` exam ${q('exam')}` : ''}; ` +
+        log(`${total} loop fights${rate !== null ? `, ${rate}/h last hour` : ''}; running ${[...running].filter(([, v]) => v.jobs.length).map(([k, v]) => `${k}:${v.jobs.map(j => `${j.batch}/${j.stage}#${j.n}`).join(',')}`).join(' ') || '-'}; queued chunks screen ${q('screen')} medium ${q('medium')} full ${q('full')}${q('exam') ? ` exam ${q('exam')}` : ''}; ` +
             `closed ${Object.entries(gates).filter(([, g]) => !g.open).map(([k, g]) => `${k} (${g.why})`).join(', ') || '-'}; ` +
             `groups ${GROUP_NAMES.map(g => `${g}:${incG(g).id}/${S.groups[g].served ?? 0}`).join(' ')}`);
-        if (TEST && !wantWork && !running.size) finish('test done');
+        if (TEST && !wantWork && ![...running.values()].some(r => r.jobs.length)) finish('test done');
     } catch (e) {
         S.errors = (S.errors ?? 0) + 1; log(`tick error ${S.errors}: ${e.stack || e}`); save();
         if (S.errors >= 5) finish('5 errors in a row', 1);

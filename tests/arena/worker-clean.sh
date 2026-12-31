@@ -1,5 +1,5 @@
 #!/bin/bash
-# (climb loop) Stops THIS worker's arena processes and nothing else: the loop's bulk.js and its runners (by this
+# (climb loop) Stops THIS worker's arena processes and nothing else: the loop's pool.js (or a bulk.js) and its runners (by this
 # checkout's absolute path), RED's agents (the process groups recorded per slot in ARENA_HOME, only if still
 # main.js / init_agent.js), any node whose working directory is this checkout and runs arena / RED code, the Paper
 # server (pid file, then any java whose working directory is ARENA_HOME/server), the loop's caffeinate and guard.
@@ -15,9 +15,11 @@ killpidfile() { [ -f "$1" ] || return 0; local p; p=$(cat "$1"); [ -n "$p" ] && 
 
 # 1. the bulk and its runners
 killpidfile "$HOME_DIR/loop-bulk.pid"
+pkill -TERM -f "$HERE/pool.js" 2>/dev/null
 pkill -TERM -f "$HERE/bulk.js" 2>/dev/null
 pkill -TERM -f "$HERE/run.js" 2>/dev/null
 sleep 3
+pkill -KILL -f "$HERE/pool.js" 2>/dev/null
 pkill -KILL -f "$HERE/bulk.js" 2>/dev/null
 pkill -KILL -f "$HERE/run.js" 2>/dev/null
 # 2. RED's agents: the recorded process groups (as agent.js checks: only if still mindcraft's)

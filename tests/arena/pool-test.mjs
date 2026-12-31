@@ -9,10 +9,10 @@ const src = readFileSync(new URL('./loop.js', import.meta.url), 'utf8');
 const fn = (name) => { const a = src.indexOf(`\nfunction ${name}(`); assert(a >= 0, name); return src.slice(a, src.indexOf('\n}\n', a) + 2); };
 const line = (start) => { const a = src.indexOf(`\n${start}`); assert(a >= 0, start); return src.slice(a, src.indexOf('\n', a + 1)); };
 const code = [line('const ownSrc'), line('const copyOf'), line('const srcOf'), line('const linesOf ='), line('const linesOfCopy'), line('const copiesOf'),
-    line('const lineKey'), line('const workerOf'), line('const RETRY_STAGES'), line('const scored'), fn('paired'), fn('makeExtra'), fn('covered')].join('\n');
+    line('const lineKey'), line('const classOf'), line('const workerOf'), line('const RETRY_STAGES'), line('const scored'), fn('paired'), fn('makeExtra'), fn('covered')].join('\n');
 
 function lab(fights, S, RES, expected) {
-    const env = { S, argv: { 'medium-baseline-fights': fights, 'medium-chunk': 25 }, readLines: (x) => RES[x] ?? [], localRes: (x) => x, LEGACY_WORKER: 'old', trialScore, NS: NORTH(),
+    const env = { S, CFG: { workers: [{ name: 'w' }, { name: 'w2', scores_as: 'w' }] }, argv: { 'medium-baseline-fights': fights, 'medium-chunk': 25 }, readLines: (x) => RES[x] ?? [], localRes: (x) => x, LEGACY_WORKER: 'old', trialScore, NS: NORTH(),
         weight: () => 1, T975: () => 1.97, expectedKeys: () => expected, chunksOf: (ids) => [{ n: 0, ids, state: 'queued' }], writeBatch: () => {}, ledger: () => {}, log: () => {}, now: () => '' };
     return new Function(...Object.keys(env), `${code}\nreturn { paired, covered, linesOf, linesOfCopy };`)(...Object.values(env));
 }
@@ -39,6 +39,15 @@ const run = () => ids.map((_, i) => fight(i));
     assert.equal(L.linesOf('cand').length, N, 'a batch reusing the best takes no copies');
     for (const stage of ['screen', 'full']) { const T = { batches: { best: { id: 'best', settings: {} } } }; lab(3, T, { best: run() }, ids.map(key)).covered('best', stage, ['w'], 'g'); assert.equal(T.batches.best.extras?.length ?? 0, 0, `${stage}: no copies`); }
     console.log('covered(): two copies of the medium per worker, none for screen / full, none taken by a reusing batch: ok');
+}
+// a worker that scores as another shares its baseline: nothing more is asked for, and its fights pair with the other's
+{
+    const S = { batches: { best: { id: 'best', settings: {}, extras: ['c1', 'c2'], }, c1: { copy: 1 }, c2: { copy: 2 }, cand: {} } }, RES = { best: run(), c1: run(), c2: run(), cand: run().map(l => ({ ...l, worker: 'w2' })) };
+    const L = lab(3, S, RES, ids.map(key));
+    assert.equal(L.covered('best', 'medium', ['w', 'w2'], 'g'), true); assert.equal(S.batches.best.extras.length, 2);
+    assert.equal(L.paired('cand', 'best', new Set(['s'])).n, N);
+    RES.cand = RES.cand.map(l => ({ ...l, worker: 'other' })); assert.equal(L.paired('cand', 'best', new Set(['s'])).n, 0);
+    console.log('scores_as: one baseline for both workers, their fights pair: ok');
 }
 // 2. paired(): the best's three fights of a trial are averaged
 {

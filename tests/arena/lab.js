@@ -103,7 +103,9 @@ const setp = (o, p, v) => { const k = p.split('.'); let x = o; for (const s of k
 const NS = NORTH();
 const REF = NS.difficulty_weighting.reference_batch, MINW = NS.difficulty_weighting.min_weight;
 const trialsFile = (b) => path.join(RES, b, 'trials.jsonl');
-const workerOf = (l) => (l.worker ?? LEGACY_WORKER) + ((l.time_scale ?? 1) === 1 ? '' : `@${l.time_scale}x`); // (2026-12-30) as loop.js: a sped-up fight never pairs with one at 1x
+const classOf = (n) => WORKERS().workers.find(w => w.name === n)?.scores_as ?? n; // (as loop.js) a worker that shares another's baseline
+const classes = new Map(), classed = (n) => { if (!classes.has(n)) classes.set(n, classOf(n)); return classes.get(n); };
+const workerOf = (l) => classed(l.worker ?? LEGACY_WORKER) + ((l.time_scale ?? 1) === 1 ? '' : `@${l.time_scale}x`); // (2026-12-30) as loop.js: a sped-up fight never pairs with one at 1x
 const lineKey = (l) => `${l.trial_id}|${l.seed}|${l.repeat}`;
 let _ref = null;
 const refScores = () => _ref ??= trialScores(readLines(trialsFile(REF)), NS);
@@ -212,7 +214,7 @@ function loopWorkers() {
     const closed = {}; const m = /closed (.*?)(?:; |$)/.exec(last); // the list ends at the next "; " (then "groups ..."; "incumbent ..." before the groups) or the line
     if (m && m[1] !== '-') for (const part of m[1].split(/, (?=[\w-]+ \()/)) { const x = /^([\w-]+) \((.*)\)$/.exec(part.trim()); if (x) closed[x[1]] = x[2]; }
     const running = {}; const r = /running (.*?)(?:; |$)/.exec(last);
-    if (r && r[1] !== '-') for (const p of r[1].split(' ')) { const [w, what] = p.split(':'); if (what) running[w] = /\/exam#/.test(what) ? 'a lab-manager job' : what; }
+    if (r && r[1] !== '-') for (const p of r[1].split(' ')) { const [w, what] = p.split(':'); if (what) running[w] = [...new Set(what.split(',').map(x => /\/exam#/.test(x) ? 'a lab-manager job' : x))].join(', '); }
     return { at: last.slice(0, 20).trim() || null, workers: W.workers.map(w => w.disabled ? { name: w.name, open: false, why: `disabled: ${w.why_disabled ?? ''}`.trim() }
         : { name: w.name, open: !closed[w.name], why: closed[w.name] ?? (running[w.name] ? `running ${running[w.name]}` : 'open'), arenas: w.arenas, time_scale: w.time_scale ?? W.time_scale }) };
 }
