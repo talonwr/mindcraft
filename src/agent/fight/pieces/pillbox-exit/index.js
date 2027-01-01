@@ -8,7 +8,7 @@
 // takes a target only with a line of sight, and drops one it has not seen for 3 s), so none comes to the cell.
 //
 // v2 is v1 (the code below is its copy), plus:
-//   leave   nothing in reach for exit_idle_s while walkers are about, health 16+: RED takes the roof off (cobblestone
+//   leave   nothing in reach for exit_idle_s, at most exit_max walkers left, health 16+: RED takes the roof off (cobblestone
 //           by hand, ~10 s, the walls still round him), puts a block under himself and steps over the wall. Under a
 //           ceiling he digs through a wall instead (~20 s). A walker that comes in reach meanwhile is fought, and the
 //           cell closes again.
@@ -17,6 +17,7 @@
 //           into the companion's hole (a replay of loop-2001 horde5|wood|hills|blocks|hiding: the last one stood in it,
 //           4.8 blocks off, from 23 s to the end at 300 s). He hits it from the edge.
 //           Beside a golem or the companion his blows out there go out from a jump (no sweep), as in swing-safety.
+//           One close by on his own level ends the hunt: that is the ordinary fight's, which moves.
 //           More than exit_max walkers within 7 blocks, or health under 10: the cell again (v1's conditions).
 //   sweep   a sword blow spares a golem or the companion by the sweep's own box, not a 2.2 circle (a golem is wider).
 //   stays in  while anything but zombies, husks, plain drowned and spiders is about (tridents, archers, endermen,
@@ -276,7 +277,7 @@ async function hold(bot, opt) {
             const t = target(bot);
             if (t) in_reach_at = now;
             // (v2) nobody comes to the walls: out to them
-            if (!t && sealed(bot, cell) && now - in_reach_at > idle_ms && bot.health >= OUT_HEALTH && outFor(bot)) {
+            if (!t && sealed(bot, cell) && now - in_reach_at > idle_ms && bot.health >= OUT_HEALTH && (outFor(bot)?.length ?? 99) <= opt('tactics.pillbox.exit_max')) {
                 if (await climbOut(bot, cell)) { out_until = Date.now() + OUT_MS; came_out = new Set(walkersNear(bot, FAR).map(e => e.id)); return 'out after them'; }
                 in_reach_at = Date.now();
                 continue;
@@ -361,11 +362,15 @@ async function walkTo(bot, p, on) {
     } finally { bot.pathfinder.setGoal(null); bot.clearControlStates(); }
 }
 
+/** (v2) A walker close by that can get at him: not one down a hole. */
+export const onHim = (bot) => walkersNear(bot, 5).some(w => w.position.y - bot.entity.position.y > -1);
+
 /** Goes to a walker the ordinary fight leaves alone and hits it till it is dead (or others close in, or he is hurt). */
 async function hunt(bot, e, crowd) {
     const until = Date.now() + HUNT_MS;
     const there = () => bot.entities[e.id] === e && e.isValid !== false;
-    const fit = () => bot.health >= BACK_HEALTH && walkersNear(bot, CROWD).length <= crowd;
+    // one on his own level close by is the ordinary fight's, which moves: here he stands still
+    const fit = () => bot.health >= BACK_HEALTH && walkersNear(bot, CROWD).length <= crowd && !onHim(bot);
     let last_swing = 0, misses = 0;
     while (!bot.interrupt_code && Date.now() < until && there()) {
         if (!fit()) return 'broke off';
@@ -444,6 +449,7 @@ async function plan(agent, ctx) {
     const { bot, now, opt } = ctx;
     if (!opt('tactics.pillbox.on') || !bot.entity) return null;
     if (came_out && !sameFight(bot, came_out)) { came_out = null; out_until = 0; }
+    if (!walkersNear(bot, FAR).length) { tried_at = 0; last_how = ''; } // a cell that would not close holds up no later fight
     const p = staysOut(bot, now, opt('tactics.pillbox.exit_max')) ? null : cellPlan(ctx);
     return p ?? (came_out && !sealed(bot, cellOf(bot)) ? leftAlone(agent, bot, now, ctx) : null);
 }

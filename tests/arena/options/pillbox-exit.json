@@ -33,7 +33,7 @@
     "maximum": 20
    },
    "default": 3,
-   "description": "v2 only: out of the cell, more walkers than this within 7 blocks and he may wall in again (pillbox.min_mobs still applies)."
+   "description": "v2 only: RED comes out only with this many walkers left or fewer; out there, more than this within 7 blocks and he may wall in again (pillbox.min_mobs still applies)."
   }
  ]
 }

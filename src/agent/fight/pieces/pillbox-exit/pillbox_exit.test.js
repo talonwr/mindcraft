@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Vec3 } from 'vec3';
-import { outFor, wayOut, wayThrough, standBy, sweptWith, sameFight, versions } from './index.js';
+import { outFor, wayOut, wayThrough, standBy, sweptWith, sameFight, onHim, versions } from './index.js';
 
 const CELL = new Vec3(0, 0, 0);
 const key = (x, y, z) => `${x},${y},${z}`;
@@ -68,6 +68,11 @@ test('the next pack is another fight: he may wall in at once', () => {
     assert.equal(sameFight(bot, new Set([1])), true);
     assert.equal(sameFight(bot, new Set([2])), false);
     assert.equal(sameFight(bot, new Set([7])), false);
+});
+
+test('a walker beside him ends the hunt, one down a hole does not', () => {
+    assert.equal(onHim(box([zombie(3, 0, 0)])), true);
+    assert.equal(onHim(box([zombie(2.5, -2, 0)])), false);
 });
 
 test('pillbox off: no plan', async () => {
