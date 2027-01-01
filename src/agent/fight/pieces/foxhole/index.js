@@ -23,6 +23,9 @@ const REACH = 3.0;         // eye to the target's box: what the server takes fro
 const WALL_BLOCKS = 10;    // with this many blocks a wall goes up faster than a hole goes down (pillbox, wall_in, pillar)
 const QUIET_MS = 4000;     // nothing hostile near for this long: the fight here is over
 const LURE_HEALTH = 18;    // out to draw them in only this well: the way back down costs him, in a ring of archers most of it
+const MAX_HOLD_MS = 175000;
+const ARCHERS = /^(skeleton|stray|bogged|pillager|piglin|illusioner)$/;
+const isArcher = (e) => ARCHERS.test(e.name) || (e.name === 'drowned' && e.heldItem?.name === 'trident');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 const solid = (bot, p) => bot.blockAt(p)?.boundingBox === 'block';
@@ -56,8 +59,22 @@ export function depthAt(bot, top, max) {
     return d;
 }
 
+/** A straight run from RED to the cell works: one up at a time, no wall, no long drop. */
+export function straightRun(bot, top) {
+    const me = bot.entity.position, x1 = top.x + 0.5, z1 = top.z + 0.5, len = Math.hypot(x1 - me.x, z1 - me.z);
+    let y = cellOf(bot).y;
+    for (let s = 0.5; s <= len; s += 0.5) {
+        const x = Math.floor(me.x + (x1 - me.x) * s / len), z = Math.floor(me.z + (z1 - me.z) * s / len);
+        const dy = [1, 0, -1, -2, -3].find(d => { const c = new Vec3(x, y + d, z); return empty(bot, c) && empty(bot, c.offset(0, 1, 0)) && solid(bot, c.offset(0, -1, 0)); });
+        if (dy === undefined) return false;
+        y += dy;
+    }
+    return Math.abs(y - top.y) < 1;
+}
+
+const keyOf = (p) => `${p.x},${p.y},${p.z}`;
 /** The nearest place to dig: {top, depth}, or null. Never beside a friend, nor where a mob is before RED. */
-export function findSite(bot, { range, depth, threats }) {
+export function findSite(bot, { range, depth, threats, not = new Set() }) {
     const me = bot.entity.position, here = cellOf(bot);
     const friends = Object.values(bot.entities).filter(e => e.position && isFriend(bot, e));
     let best = null;
@@ -69,7 +86,7 @@ export function findSite(bot, { range, depth, threats }) {
             if (!empty(bot, top) || !solid(bot, top.offset(0, -1, 0))) continue;
             if (!empty(bot, top.offset(0, 1, 0))) return;
             const d = depthAt(bot, top, depth);
-            if (d < 2) return;
+            if (d < 2 || not.has(keyOf(top)) || (dist >= 1 && !straightRun(bot, top))) return;
             const mid = top.offset(0.5, 0, 0.5);
             if (friends.some(f => flat(f.position, mid) < 2)) return;
             if (dist > 1 && threats.some(t => flat(t.position, mid) / 3 < flat(me, mid) / 5.6)) return;
@@ -95,7 +112,7 @@ async function goStand(bot, top) {
             if (d < 0.17 && bot.entity.onGround) return Math.abs(p.y - top.y) < 0.1;
             await bot.lookAt(new Vec3(mid.x, p.y + 1.62, mid.z), true);
             bot.setControlState('sprint', d > 2);
-            bot.setControlState('sneak', d < 0.9);
+            bot.setControlState('sneak', d < 0.5);
             bot.setControlState('forward', true);
             bot.setControlState('jump', d > 0.5 && !!bot.entity.isCollidedHorizontally);
             await bot.waitForTicks(1);
@@ -134,7 +151,19 @@ async function lid(bot, cell) {
     await put(bot, top.plus(side), side.scaled(-1)); // sent right after it: the server takes them in order
 }
 
-const closed = (bot, cell) => solid(bot, cell.offset(0, 2, 0)) && [0, 1].every(dy => SIDES.every(s => solid(bot, cell.plus(s).offset(0, dy, 0))));
+/** One side at his feet may be a niche (spareBlock): earth all round it, so nothing gets in there either. */
+const NEXT_TO = [...SIDES, new Vec3(0, 1, 0), new Vec3(0, -1, 0)];
+function closed(bot, cell) {
+    return solid(bot, cell.offset(0, 2, 0)) && SIDES.every(s => solid(bot, cell.plus(s).offset(0, 1, 0))
+        && (solid(bot, cell.plus(s)) || NEXT_TO.every(n => n.equals(s.scaled(-1)) || solid(bot, cell.plus(s).plus(n)))));
+}
+
+/** A block short for the lid (a dug block's drop can hop out of the hole): digs one out of the wall at his feet. */
+async function spareBlock(bot, cell) {
+    const s = SIDES.find(s => soft(bot, cell.plus(s)) && NEXT_TO.every(n => n.equals(s.scaled(-1)) || solid(bot, cell.plus(s).plus(n))));
+    if (!s) return false;
+    try { await bot.dig(bot.blockAt(cell.plus(s)), true); return true; } catch (err) { return false; }
+}
 
 function cooldownOf(bot) {
     const n = bot.heldItem?.name ?? '';
@@ -178,11 +207,11 @@ async function down(bot, cell) {
 async function climbOut(bot, surface) {
     for (let tries = 0; tries < 8 && !bot.interrupt_code; tries++) {
         const cell = cellOf(bot);
-        if (cell.y >= surface - 1) return true; // one deep: a plain jump gets him out
+        if (cell.y >= surface) return true;
         const over = cell.offset(0, 2, 0);
         if (solid(bot, over)) { try { await bot.dig(bot.blockAt(over), true); } catch (err) { continue; } await sleep(600); } // its drop falls to him
         const item = lidItems(bot)[0];
-        if (!item) return false;
+        if (!item) break; // one deep a plain jump gets him out
         try { if (bot.heldItem?.type !== item.type) await bot.equip(item, 'hand'); } catch (err) { continue; }
         bot.setControlState('jump', true);
         try {
@@ -222,8 +251,8 @@ async function hold(bot, site, opt) {
         }
         console.log(`(lab) foxhole: ${surface - cell.y} deep, ${blockCount(bot)} blocks, health ${Math.round(bot.health)}`);
         const began = Date.now();
-        let last_swing = 0, last_lid = 0, last_eat = 0, in_reach_at = began, quiet_since = 0, lidded_at = 0;
-        while (!bot.interrupt_code && Date.now() - began < 175000) {
+        let last_swing = 0, last_lid = 0, last_eat = 0, in_reach_at = began, quiet_since = 0, lidded_at = 0, spares = 0;
+        while (!bot.interrupt_code && Date.now() - began < MAX_HOLD_MS) {
             const now = Date.now();
             if (surface - cellOf(bot).y < 2) return 'out of the hole';
             cell = cellOf(bot);
@@ -231,6 +260,8 @@ async function hold(bot, site, opt) {
             if (lidded && !lidded_at) { lidded_at = now; console.log(`(lab) foxhole: lid on after ${now - began} ms, health ${Math.round(bot.health)}`); }
             const t = target(bot, lidded);
             if (t) in_reach_at = now;
+            if (!lidded && !t && spares < 2 && now - began > 900 * (spares + 1) && blockCount(bot) < 2 && !solid(bot, cell.offset(0, 2, 0))
+                && !(blockCount(bot) && SIDES.some(s => solid(bot, cell.plus(s).offset(0, 2, 0))))) { spares++; await spareBlock(bot, cell); }
             if (!lidded && blockCount(bot) && now - last_lid > 150) { await lid(bot, cell); last_lid = Date.now(); }
             if (walkersNear(bot, 24).length === 0) {
                 quiet_since ||= now;
@@ -238,7 +269,8 @@ async function hold(bot, site, opt) {
             } else quiet_since = 0;
             if (t && now - last_swing >= cooldownOf(bot)) { await strike(bot, t); last_swing = Date.now(); }
             else if (!t && lidded && now - last_eat > 3000 && skills.shouldEatToHeal(bot)) { await skills.eatToHeal(bot); last_eat = Date.now(); }
-            else if (!t && lure_ms > 0 && now - in_reach_at > lure_ms && bot.health >= LURE_HEALTH) {
+            else if (!t && lure_ms > 0 && now - in_reach_at > lure_ms && bot.health >= LURE_HEALTH
+                && (now - began > MAX_HOLD_MS - 20000 || walkersNear(bot, 24).filter(isArcher).length <= 2)) { // three archers or more shoot him dead on the way
                 if (await climbOut(bot, surface)) return 'out to draw them in';
                 in_reach_at = Date.now();
             }
@@ -253,6 +285,7 @@ async function hold(bot, site, opt) {
 }
 
 let next_try = 0, hole = null; // the last hole dug
+const failed = new Set(); // sites he could not get to or dig, until one works
 export async function plan(agent, { bot, now, goes, opt }) {
     if (!opt('tactics.foxhole.on')) return null;
     if (!bot.entity?.onGround || bot.entity.isInWater || bot.entity.isInLava) return null;
@@ -261,6 +294,7 @@ export async function plan(agent, { bot, now, goes, opt }) {
         hole = site;
         const how = await hold(bot, site, opt);
         console.log(`(lab) foxhole: ${how}`);
+        if (/^(could not|knocked)/.test(how)) failed.add(keyOf(site.top)); else failed.clear();
         if (how === 'done' || how === 'timeout') hole = null; // over: if the climb failed, the ordinary walking code digs him out
         next_try = Date.now() + (how === 'out to draw them in' ? 1500 : 3000);
     } });
@@ -271,7 +305,7 @@ export async function plan(agent, { bot, now, goes, opt }) {
     if (Object.values(bot.entities).some(e => e.name === 'iron_golem' && e.position?.distanceTo(bot.entity.position) < 16)) return null; // it holds them off, and takes the kills while RED sits in a hole
     if (blockCount(bot) >= WALL_BLOCKS || skills.armourPoints(bot) > opt('tactics.foxhole.max_armour')) return null;
     if (threats.some(e => e.name === 'creeper' && e.position.distanceTo(bot.entity.position) < 6)) return null; // it would blow over the open hole
-    const site = findSite(bot, { range: opt('tactics.foxhole.walk_range'), depth: opt('tactics.foxhole.depth'), threats });
+    const site = findSite(bot, { range: opt('tactics.foxhole.walk_range'), depth: opt('tactics.foxhole.depth'), threats, not: failed });
     if (!site) { next_try = now + 2000; return null; }
     return fight(site, 'Digging in and fighting from the hole.');
 }

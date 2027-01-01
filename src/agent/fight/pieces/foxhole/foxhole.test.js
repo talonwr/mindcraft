@@ -57,3 +57,11 @@ test('in his hole only when down it', () => {
     bot.entity.position = new Vec3(1.5, -3, 0.5);
     assert.equal(inHole(bot, site), false);
 });
+
+test('no site behind a wall two high, nor one that failed before', () => {
+    const wall = (x, y) => x === 4 && y >= 0 && y < 2;
+    const bot = world((x, y) => wall(x, y) ? 'stone' : y >= 0 ? 'air' : y === -1 && x < 6 ? 'polished_andesite' : 'dirt');
+    assert.equal(findSite(bot, opts), null);
+    const open = world((x, y) => y >= 0 ? 'air' : 'dirt');
+    assert.notDeepEqual(findSite(open, { ...opts, not: new Set(['0,0,0']) }).top, new Vec3(0, 0, 0));
+});
