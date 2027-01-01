@@ -1,0 +1,13 @@
+{
+ "piece": "foxhole",
+ "by": "tactician",
+ "why": "Without blocks, light gear scores 0.29 (loop-2002 full, noblocks: endermen 0.17, horde20 0.12, drowned 0.11) while the pillbox with blocks gives +0.28 weighted (loop-2118 medium). Grass and dirt dig by hand in under 1 s and drop the block that closes the lid: RED drops 2-3 blocks into the ground, lids the hole and hits up at what stands over it. A mob's blow reaches sideways, not down; no throw, arrow or fuse goes on without a line of sight. Helps only where there is soft ground (forest floor, hill mounds; most of the real world), does nothing on stone.",
+ "options": [
+  { "path": "tactics.foxhole.on", "schema": { "type": "boolean" }, "default": false, "description": "Foxhole: without blocks for a wall, RED digs 2-3 down into soft ground, lids the hole with the dug dirt and hits up at the mobs over it." },
+  { "path": "tactics.foxhole.min_mobs", "schema": { "type": "integer", "minimum": 1, "maximum": 20 }, "default": 3, "description": "Foxhole: how many hostiles on the ground within 20 blocks set it off." },
+  { "path": "tactics.foxhole.walk_range", "schema": { "type": "integer", "minimum": 0, "maximum": 18 }, "default": 12, "description": "Foxhole: how far (blocks) RED runs to soft ground when he does not stand on it (0 = only where he stands)." },
+  { "path": "tactics.foxhole.depth", "schema": { "type": "integer", "minimum": 2, "maximum": 3 }, "default": 3, "description": "Foxhole: deepest hole dug; 3 needs one block for the lid and takes 1 s more, 2 needs two blocks but reaches a little further." },
+  { "path": "tactics.foxhole.max_armour", "schema": { "type": "integer", "minimum": 0, "maximum": 20 }, "default": 12, "description": "Foxhole: only with this many armour points or fewer (12 = chainmail; heavy gear may do better in the open)." },
+  { "path": "tactics.foxhole.lure_s", "schema": { "type": "number", "minimum": 0, "maximum": 60 }, "default": 10, "description": "Foxhole: this long with mobs about but none in reach, RED (health 14+) climbs out to draw them back (0 = stays in)." }
+ ]
+}
