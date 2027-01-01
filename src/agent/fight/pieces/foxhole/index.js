@@ -22,6 +22,7 @@ const SOFT_MS = 1000;      // a layer that takes longer than this by hand is not
 const REACH = 3.0;         // eye to the target's box: what the server takes from a player without question
 const WALL_BLOCKS = 10;    // with this many blocks a wall goes up faster than a hole goes down (pillbox, wall_in, pillar)
 const QUIET_MS = 4000;     // nothing hostile near for this long: the fight here is over
+const LURE_HEALTH = 18;    // out to draw them in only this well: the way back down costs him, in a ring of archers most of it
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 const solid = (bot, p) => bot.blockAt(p)?.boundingBox === 'block';
@@ -195,6 +196,13 @@ async function climbOut(bot, surface) {
     return cellOf(bot).y >= surface - 1;
 }
 
+/** RED is down the hole he dug (a meal or an order took him out of hold(), not out of the ground). */
+export function inHole(bot, site) {
+    if (!site) return false;
+    const c = cellOf(bot);
+    return c.x === site.top.x && c.z === site.top.z && site.top.y - c.y >= 2 && site.top.y - c.y <= 3;
+}
+
 /** Goes to the site, digs in, lids the hole and fights from it. What ended it, for the log. */
 async function hold(bot, site, opt) {
     const surface = site.top.y, lure_ms = opt('tactics.foxhole.lure_s') * 1000;
@@ -202,7 +210,7 @@ async function hold(bot, site, opt) {
     bot.modes?.pause?.('unstuck');
     bot.towering = true; // (modes.js self_preservation) no "I'm dying" run out of the hole
     try {
-        if (!await goStand(bot, site.top)) return 'could not get there';
+        if (!inHole(bot, site) && !await goStand(bot, site.top)) return 'could not get there';
         let cell = cellOf(bot), slips = 0;
         while (surface - cell.y < site.depth && !bot.interrupt_code) {
             if (await down(bot, cell)) { cell = cellOf(bot); continue; }
@@ -230,7 +238,7 @@ async function hold(bot, site, opt) {
             } else quiet_since = 0;
             if (t && now - last_swing >= cooldownOf(bot)) { await strike(bot, t); last_swing = Date.now(); }
             else if (!t && lidded && now - last_eat > 3000 && skills.shouldEatToHeal(bot)) { await skills.eatToHeal(bot); last_eat = Date.now(); }
-            else if (!t && lure_ms > 0 && now - in_reach_at > lure_ms && bot.health >= 14) {
+            else if (!t && lure_ms > 0 && now - in_reach_at > lure_ms && bot.health >= LURE_HEALTH) {
                 if (await climbOut(bot, surface)) return 'out to draw them in';
                 in_reach_at = Date.now();
             }
@@ -244,19 +252,26 @@ async function hold(bot, site, opt) {
     }
 }
 
-let next_try = 0;
+let next_try = 0, hole = null; // the last hole dug
 export async function plan(agent, { bot, now, goes, opt }) {
-    if (!opt('tactics.foxhole.on') || now < next_try) return null;
+    if (!opt('tactics.foxhole.on')) return null;
     if (!bot.entity?.onGround || bot.entity.isInWater || bot.entity.isInLava) return null;
+    const owner = goes ? 'aggression' : 'self_defense';
+    const fight = (site, message) => ({ owner, message, run: async () => {
+        hole = site;
+        const how = await hold(bot, site, opt);
+        console.log(`(lab) foxhole: ${how}`);
+        if (how === 'done' || how === 'timeout') hole = null; // over: if the climb failed, the ordinary walking code digs him out
+        next_try = Date.now() + (how === 'out to draw them in' ? 1500 : 3000);
+    } });
+    if (inHole(bot, hole)) return fight(hole, 'Back to fighting from my hole.'); // with nobody left he climbs out of it
+    if (now < next_try) return null;
     const threats = walkersNear(bot, 20);
     if (threats.length < opt('tactics.foxhole.min_mobs')) return null;
+    if (Object.values(bot.entities).some(e => e.name === 'iron_golem' && e.position?.distanceTo(bot.entity.position) < 16)) return null; // it holds them off, and takes the kills while RED sits in a hole
     if (blockCount(bot) >= WALL_BLOCKS || skills.armourPoints(bot) > opt('tactics.foxhole.max_armour')) return null;
     if (threats.some(e => e.name === 'creeper' && e.position.distanceTo(bot.entity.position) < 6)) return null; // it would blow over the open hole
     const site = findSite(bot, { range: opt('tactics.foxhole.walk_range'), depth: opt('tactics.foxhole.depth'), threats });
     if (!site) { next_try = now + 2000; return null; }
-    return { owner: goes ? 'aggression' : 'self_defense', message: 'Digging in and fighting from the hole.', run: async () => {
-        const how = await hold(bot, site, opt);
-        console.log(`(lab) foxhole: ${how}`);
-        next_try = Date.now() + (how === 'out to draw them in' ? 1500 : 3000);
-    } };
+    return fight(site, 'Digging in and fighting from the hole.');
 }

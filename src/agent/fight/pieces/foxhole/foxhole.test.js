@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Vec3 } from 'vec3';
-import { depthAt, findSite } from './index.js';
+import { depthAt, findSite, inHole } from './index.js';
 
 /** ground(x, y, z) -> block name; standing level y = 0, bedrock at -4. */
 function world(ground) {
@@ -45,4 +45,15 @@ test('not beside a friend', () => {
     bot.entities[2] = { type: 'player', position: new Vec3(1.5, 0, 0.5) };
     const s = findSite(bot, opts);
     assert.ok(Math.hypot(s.top.x - 1, s.top.z) >= 2);
+});
+
+test('in his hole only when down it', () => {
+    const bot = world((x, y) => y >= 0 ? 'air' : 'dirt');
+    const site = { top: new Vec3(0, 0, 0), depth: 3 };
+    assert.equal(inHole(bot, null), false);
+    assert.equal(inHole(bot, site), false);
+    bot.entity.position = new Vec3(0.5, -3, 0.5);
+    assert.equal(inHole(bot, site), true);
+    bot.entity.position = new Vec3(1.5, -3, 0.5);
+    assert.equal(inHole(bot, site), false);
 });

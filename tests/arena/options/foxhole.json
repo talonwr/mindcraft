@@ -8,6 +8,6 @@
   { "path": "tactics.foxhole.walk_range", "schema": { "type": "integer", "minimum": 0, "maximum": 18 }, "default": 12, "description": "Foxhole: how far (blocks) RED runs to soft ground when he does not stand on it (0 = only where he stands)." },
   { "path": "tactics.foxhole.depth", "schema": { "type": "integer", "minimum": 2, "maximum": 3 }, "default": 3, "description": "Foxhole: deepest hole dug; 3 needs one block for the lid and takes 1 s more, 2 needs two blocks but reaches a little further." },
   { "path": "tactics.foxhole.max_armour", "schema": { "type": "integer", "minimum": 0, "maximum": 20 }, "default": 12, "description": "Foxhole: only with this many armour points or fewer (12 = chainmail; heavy gear may do better in the open)." },
-  { "path": "tactics.foxhole.lure_s", "schema": { "type": "number", "minimum": 0, "maximum": 60 }, "default": 10, "description": "Foxhole: this long with mobs about but none in reach, RED (health 14+) climbs out to draw them back (0 = stays in)." }
+  { "path": "tactics.foxhole.lure_s", "schema": { "type": "number", "minimum": 0, "maximum": 60 }, "default": 10, "description": "Foxhole: this long with mobs about but none in reach, RED (health 18+) climbs out to draw them back (0 = stays in)." }
  ]
 }
