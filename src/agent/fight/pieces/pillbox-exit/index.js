@@ -9,9 +9,13 @@
 //
 // v2 is v1 (the code below is its copy), plus:
 //   leave   nothing in reach for exit_idle_s while walkers are about, health 16+: RED takes the roof off (cobblestone
-//           by hand, ~10 s, the walls still round him; a walker that comes in reach meanwhile is fought and the roof
-//           goes back on), puts a block under himself and steps over the wall.
-//   out     the ordinary fight takes over for up to 45 s; it only answers what is within 8 blocks, so RED goes to one further off.
+//           by hand, ~10 s, the walls still round him), puts a block under himself and steps over the wall. Under a
+//           ceiling he digs through a wall instead (~20 s). A walker that comes in reach meanwhile is fought, and the
+//           cell closes again.
+//   out     the ordinary fight takes over for up to 45 s. It answers only what is within 8 blocks and has an easy way
+//           to it, so RED goes to one further off himself, and to one it leaves alone: typically a zombie that fell
+//           into the companion's hole (a replay of loop-2001 horde5|wood|hills|blocks|hiding: the last one stood in it,
+//           4.8 blocks off, from 23 s to the end at 300 s). He hits it from the edge.
 //           More than exit_max walkers within 7 blocks, or health under 10: the cell again (v1's conditions).
 //   stays in  while anything but zombies, husks, plain drowned and spiders is about (tridents, archers, endermen,
 //           vindicators, creepers): the cell is right for those.
@@ -29,6 +33,8 @@ const QUIET_MS = 4000; // nothing hostile near for this long: the fight here is 
 const OUT_HEALTH = 16;    // no way out below this
 const BACK_HEALTH = 10;   // out there: below this the cell again
 const OUT_MS = 45000;     // out this long, then v1's conditions decide again
+const LEFT_MS = 1500;     // idle out there this long with walkers about: RED goes to the nearest himself
+const HUNT_MS = 20000;    // longest one such hunt
 const CROWD = 7;          // blocks: this near they count as on him
 const FAR = 48;           // the arena's walkers, near or not
 const EASY = new Set(['zombie', 'husk', 'zombie_villager', 'drowned', 'spider', 'cave_spider']);
@@ -161,14 +167,21 @@ export function wayOut(bot, cell, toward) {
         .sort((a, b) => (d.x * b.x + d.z * b.z) - (d.x * a.x + d.z * a.z))[0] ?? null;
 }
 
-/** Takes the roof off. False when a walker came in reach, or a reason to stay in, before it was off. */
-async function openRoof(bot, cell) {
-    const roof = bot.blockAt(cell.offset(0, 2, 0));
-    if (roof?.boundingBox !== 'block') return true;
-    if (!bot.canDigBlock(roof)) return false;
+/** Under a ceiling: the side whose wall he can dig through, with a place to step to behind it, toward the nearest walker. Null: none. */
+export function wayThrough(bot, cell, toward) {
+    const d = toward.minus(cell.offset(0.5, 0, 0.5));
+    return SIDES.filter(s => { const out = cell.plus(s.scaled(2)); return open(bot, out) && open(bot, out.offset(0, 1, 0)) && solid(bot, out.offset(0, -1, 0)) && solid(bot, cell.plus(s).offset(0, -1, 0)); })
+        .sort((a, b) => (d.x * b.x + d.z * b.z) - (d.x * a.x + d.z * a.z))[0] ?? null;
+}
+
+/** Digs one block of the cell away. False when a walker came in reach, or a reason to stay in, before it was off. */
+async function takeOff(bot, p) {
+    const block = bot.blockAt(p);
+    if (block?.boundingBox !== 'block') return true;
+    if (!bot.canDigBlock(block)) return false;
     let over = false, off = false;
     const began = Date.now();
-    const dig = bot.dig(roof, true).then(() => { off = true; }, (err) => note(`dig ended after ${Date.now() - began} ms of ${Math.round(bot.digTime(roof))}: ${err?.message}`)).finally(() => { over = true; });
+    const dig = bot.dig(block, true).then(() => { off = true; }, (err) => note(`dig ended after ${Date.now() - began} ms: ${err?.message}`)).finally(() => { over = true; });
     while (!over) {
         if (bot.interrupt_code || target(bot) || !outFor(bot)) bot.stopDigging();
         await sleep(50);
@@ -177,16 +190,36 @@ async function openRoof(bot, cell) {
     return off;
 }
 
-/** Roof off, a block under his feet, over the wall. True when RED stands outside. */
-async function climbOut(bot, cell) {
-    const near = outFor(bot)?.[0];
-    const side = near && wayOut(bot, cell, near.position);
-    if (!side || !blockCount(bot)) { note(`no way out: ${near ? `${near.name}, ${blockCount(bot)} blocks` : 'nobody to go to'}`); return false; }
-    if (!await openRoof(bot, cell)) { note('the roof stayed on'); return false; }
-    const item = blockItems(bot)[0];
-    if (!item) return false;
+/** Straight away from the middle of the cell over that side, until he stands outside. */
+async function stepOut(bot, cell, side, jump) {
     const mid = cell.offset(0.5, 0, 0.5), beyond = mid.plus(side.scaled(3));
     const away = () => Math.hypot(bot.entity.position.x - mid.x, bot.entity.position.z - mid.z);
+    for (let i = 0; i < 60 && !bot.interrupt_code; i++) {
+        const p = bot.entity.position;
+        if (away() > 1.4 && bot.entity.onGround) return true;
+        await bot.lookAt(new Vec3(beyond.x, p.y + 1.62, beyond.z), true);
+        bot.setControlState('forward', true);
+        bot.setControlState('jump', jump && p.y < cell.y + 1.9 && away() < 1); // up on the wall, then down the far side
+        await bot.waitForTicks(1);
+    }
+    return away() > 1.4;
+}
+
+/** Roof off, a block under his feet, over the wall (or through it). True when RED stands outside. */
+async function climbOut(bot, cell) {
+    const near = outFor(bot)?.[0];
+    if (!near) return false;
+    const over = blockCount(bot) ? wayOut(bot, cell, near.position) : null, through = over ? null : wayThrough(bot, cell, near.position);
+    if (!over && !through) { note(`no way out to the ${near.name}`); return false; }
+    if (through) {
+        const wall = cell.plus(through);
+        if (!await takeOff(bot, wall.offset(0, 1, 0)) || !await takeOff(bot, wall)) return false;
+        try { return await stepOut(bot, cell, through, false); } catch (err) { return false; }
+        finally { bot.setControlState('forward', false); }
+    }
+    if (!await takeOff(bot, cell.offset(0, 2, 0))) return false;
+    const item = blockItems(bot)[0];
+    if (!item) return false;
     try {
         if (bot.heldItem?.type !== item.type) await bot.equip(item, 'hand');
         bot.setControlState('jump', true);
@@ -200,16 +233,7 @@ async function climbOut(bot, cell) {
         bot.setControlState('jump', false);
         for (let i = 0; i < 12 && !bot.entity.onGround; i++) await bot.waitForTicks(1);
         if (bot.entity.position.y < cell.y + 0.9) { note('no block under him'); return false; } // the block did not hold: the roof goes back on
-        for (let i = 0; i < 60 && !bot.interrupt_code; i++) {
-            const p = bot.entity.position;
-            if (away() > 1.4 && bot.entity.onGround) return true;
-            await bot.lookAt(new Vec3(beyond.x, p.y + 1.62, beyond.z), true);
-            bot.setControlState('forward', true);
-            bot.setControlState('jump', p.y < cell.y + 1.9 && away() < 1); // up on the wall, then down the far side
-            await bot.waitForTicks(1);
-        }
-        note(`over the wall: ${away().toFixed(1)} from the middle`);
-        return away() > 1.4;
+        return await stepOut(bot, cell, over, true);
     } catch (err) { note(`way out: ${err.message}`); return false; } // refused: hold() goes on
     finally { for (const c of ['forward', 'jump']) bot.setControlState(c, false); }
 }
@@ -276,25 +300,66 @@ async function hold(bot, opt) {
     }
 }
 
-/** (v2) Out of the cell: undefined when that is over (v1's conditions decide), null to leave the round to the ordinary fight, or a plan. */
-export function outside(bot, now, { goes, opt }) {
-    if (now >= out_until) return undefined;
-    const about = outFor(bot);
-    const crowd = walkersNear(bot, CROWD).length;
-    if (!about || crowd > opt('tactics.pillbox.exit_max') || (bot.health < BACK_HEALTH && walkersNear(bot, 16).length)) { out_until = 0; return undefined; }
-    const e = about[0], far = e.position.distanceTo(bot.entity.position);
-    if (!goes || far <= CROWD || now - went_at < 1000 || (skills.canShoot(bot) && skills.walkersToShoot(bot).length)) return null;
-    return { owner: 'aggression', message: `Going after the ${e.name}.`, run: async () => {
-        await skills.defendSelf(bot, Math.ceil(far) + 1, skills.RETREAT_HEALTH);
-        went_at = Date.now();
-    } };
+/** Where to stand to hit e: beside it or at the edge above it, the nearest such cell to RED. Null: none. */
+export function standBy(bot, e) {
+    const at = e.position.offset(0, 0.01, 0).floored(), me = bot.entity.position, found = [];
+    for (const s of SIDES) for (let dy = -1; dy <= 2; dy++) {
+        const p = at.plus(s).offset(0, dy, 0);
+        if (open(bot, p) && open(bot, p.offset(0, 1, 0)) && solid(bot, p.offset(0, -1, 0))) found.push(p.offset(0.5, 0, 0.5));
+    }
+    return found.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))[0] ?? null;
 }
 
-let tried_at = 0, last_how = '', out_until = 0, went_at = 0;
+async function swing(bot, t) {
+    const w = skills.bestWeapon(bot, false);
+    try {
+        if (w && bot.heldItem?.type !== w.type) await bot.equip(w, 'hand');
+        await bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.8, 0), true);
+        bot.attack(t);
+        skills.noteSwing(bot, t);
+    } catch (err) { /* gone */ }
+}
+
+/** Goes to a walker the ordinary fight leaves alone and hits it till it is dead (or others close in, or he is hurt). */
+async function hunt(bot, e, crowd) {
+    const until = Date.now() + HUNT_MS;
+    let last_swing = 0, walks = 0;
+    while (!bot.interrupt_code && Date.now() < until && bot.entities[e.id] === e && e.isValid !== false) {
+        if (bot.health < BACK_HEALTH || walkersNear(bot, CROWD).length > crowd) return 'broke off';
+        const t = target(bot);
+        if (t) { if (Date.now() - last_swing >= cooldownOf(bot)) { await swing(bot, t); last_swing = Date.now(); } }
+        else if (e.position.distanceTo(bot.entity.position) > 2.9) {
+            const p = standBy(bot, e);
+            if (!p || ++walks > 6) return 'no way to it';
+            await skills.goToPosition(bot, p.x, p.y, p.z, 0.5);
+        }
+        await sleep(50);
+    }
+    return bot.interrupt_code ? 'interrupted' : Date.now() < until ? 'dead' : 'time';
+}
+
+/** (v2) Out of the cell: undefined when that is over (v1's conditions decide), null to leave the round to the ordinary fight, or a plan. */
+export function outside(agent, bot, now, { goes, opt }) {
+    if (now >= out_until) return undefined;
+    const about = outFor(bot), crowd = opt('tactics.pillbox.exit_max');
+    if (!about || walkersNear(bot, CROWD).length > crowd || (bot.health < BACK_HEALTH && walkersNear(bot, 16).length)) { out_until = 0; return undefined; }
+    if (!goes || (skills.canShoot(bot) && skills.walkersToShoot(bot).length)) return null;
+    // idle, round after round: the ordinary fight has no answer to what is left
+    if (!agent.isIdle() || now - left_seen > 1500) left_since = now;
+    left_seen = now;
+    const e = about[0], far = e.position.distanceTo(bot.entity.position);
+    if (now - left_since > LEFT_MS) return { owner: 'aggression', message: `Going after the ${e.name}.`, run: async () => {
+        note(`hunt ${e.name} ${far.toFixed(1)} off, ${(e.position.y - bot.entity.position.y).toFixed(1)} up: ${await hunt(bot, e, crowd)}`);
+        left_seen = 0;
+    } };
+    return null;
+}
+
+let tried_at = 0, last_how = '', out_until = 0, left_since = 0, left_seen = 0;
 async function plan(agent, { bot, now, goes, defends, opt }) {
     if (!opt('tactics.pillbox.on')) return null;
     if (!bot.entity?.onGround || bot.entity.isInWater || bot.entity.isInLava) return null;
-    const out = outside(bot, now, { goes, opt });
+    const out = outside(agent, bot, now, { goes, opt });
     if (out !== undefined) return out;
     const cell = cellOf(bot);
     const inside = sealed(bot, cell);

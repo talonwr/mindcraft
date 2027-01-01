@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Vec3 } from 'vec3';
-import { outFor, wayOut, outside } from './index.js';
+import { outFor, wayOut, wayThrough, standBy, outside } from './index.js';
 
 const CELL = new Vec3(0, 0, 0);
 const key = (x, y, z) => `${x},${y},${z}`;
@@ -42,6 +42,17 @@ test('over the wall toward the walker, not where the roof block rests', () => {
     assert.equal(wayOut(box([], [key(0, 3, 0)]), CELL, new Vec3(8, 0, 0.5)), null);
 });
 
+test('under a ceiling, through the wall toward the walker', () => {
+    assert.deepEqual(wayThrough(box([], [key(0, 3, 0)]), CELL, new Vec3(0.5, 0, 9)), new Vec3(0, 0, 1));
+    assert.notDeepEqual(wayThrough(box([], [key(0, 0, 2)]), CELL, new Vec3(0.5, 0, 9)), new Vec3(0, 0, 1));
+});
+
+test('a zombie down a hole is hit from its edge', () => {
+    const bot = box([zombie(4.5, -2, 0.5)]), at = bot.blockAt;
+    bot.blockAt = (p) => { const f = p.floored(); return f.x === 4 && f.z === 0 && f.y >= -2 ? { name: 'air', boundingBox: 'empty', position: f } : at(p); };
+    assert.deepEqual(standBy(bot, bot.entities[1]), new Vec3(3.5, 0, 0.5));
+});
+
 test('never out: v1 conditions decide', () => {
-    assert.equal(outside(box([zombie(12, 0, 0)]), Date.now(), { goes: true, opt }), undefined);
+    assert.equal(outside({ isIdle: () => true }, box([zombie(12, 0, 0)]), Date.now(), { goes: true, opt }), undefined);
 });
