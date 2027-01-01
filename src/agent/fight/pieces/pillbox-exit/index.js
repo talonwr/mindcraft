@@ -34,6 +34,9 @@ const FAR = 48;           // the arena's walkers, near or not
 const EASY = new Set(['zombie', 'husk', 'zombie_villager', 'drowned', 'spider', 'cave_spider']);
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+let logged = 0;
+const note = (msg) => { if (logged++ < 80) console.log(`(lab) pillbox v2: ${msg}`); };
+
 const solid = (bot, p) => bot.blockAt(p)?.boundingBox === 'block';
 const open = (bot, p) => { const b = bot.blockAt(p); return !!b && b.boundingBox === 'empty' && !/lava|fire/.test(b.name); };
 const blockItems = (bot) => bot.inventory.items().filter(i => BLOCK_ITEMS.test(i.name));
@@ -164,7 +167,8 @@ async function openRoof(bot, cell) {
     if (roof?.boundingBox !== 'block') return true;
     if (!bot.canDigBlock(roof)) return false;
     let over = false, off = false;
-    const dig = bot.dig(roof, true).then(() => { off = true; }, () => {}).finally(() => { over = true; });
+    const began = Date.now();
+    const dig = bot.dig(roof, true).then(() => { off = true; }, (err) => note(`dig ended after ${Date.now() - began} ms of ${Math.round(bot.digTime(roof))}: ${err?.message}`)).finally(() => { over = true; });
     while (!over) {
         if (bot.interrupt_code || target(bot) || !outFor(bot)) bot.stopDigging();
         await sleep(50);
@@ -177,7 +181,8 @@ async function openRoof(bot, cell) {
 async function climbOut(bot, cell) {
     const near = outFor(bot)?.[0];
     const side = near && wayOut(bot, cell, near.position);
-    if (!side || !blockCount(bot) || !await openRoof(bot, cell)) return false;
+    if (!side || !blockCount(bot)) { note(`no way out: ${near ? `${near.name}, ${blockCount(bot)} blocks` : 'nobody to go to'}`); return false; }
+    if (!await openRoof(bot, cell)) { note('the roof stayed on'); return false; }
     const item = blockItems(bot)[0];
     if (!item) return false;
     const mid = cell.offset(0.5, 0, 0.5), beyond = mid.plus(side.scaled(3));
@@ -194,7 +199,7 @@ async function climbOut(bot, cell) {
         }
         bot.setControlState('jump', false);
         for (let i = 0; i < 12 && !bot.entity.onGround; i++) await bot.waitForTicks(1);
-        if (bot.entity.position.y < cell.y + 0.9) return false; // the block did not hold: the roof goes back on
+        if (bot.entity.position.y < cell.y + 0.9) { note('no block under him'); return false; } // the block did not hold: the roof goes back on
         for (let i = 0; i < 60 && !bot.interrupt_code; i++) {
             const p = bot.entity.position;
             if (away() > 1.4 && bot.entity.onGround) return true;
@@ -203,8 +208,9 @@ async function climbOut(bot, cell) {
             bot.setControlState('jump', p.y < cell.y + 1.9 && away() < 1); // up on the wall, then down the far side
             await bot.waitForTicks(1);
         }
+        note(`over the wall: ${away().toFixed(1)} from the middle`);
         return away() > 1.4;
-    } catch (err) { return false; } // refused: hold() goes on
+    } catch (err) { note(`way out: ${err.message}`); return false; } // refused: hold() goes on
     finally { for (const c of ['forward', 'jump']) bot.setControlState(c, false); }
 }
 
