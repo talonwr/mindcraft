@@ -17,6 +17,7 @@
 //           into the companion's hole (a replay of loop-2001 horde5|wood|hills|blocks|hiding: the last one stood in it,
 //           4.8 blocks off, from 23 s to the end at 300 s). He hits it from the edge.
 //           More than exit_max walkers within 7 blocks, or health under 10: the cell again (v1's conditions).
+//   sweep   a sword blow spares a golem or the companion by the sweep's own box, not a 2.2 circle (a golem is wider).
 //   stays in  while anything but zombies, husks, plain drowned and spiders is about (tridents, archers, endermen,
 //           vindicators, creepers): the cell is right for those.
 // With version "v1" (the default) pieces/index.js runs pieces/pillbox's own plan and nothing here is called.
@@ -118,6 +119,10 @@ function cooldownOf(bot) {
     return 270;
 }
 
+/** (v2) A sweep off e catches f: e's box grown a block sideways (half a block more for stale positions). v1's 2.2 blocks miss a golem (1.4 wide) at the corner. */
+export const sweptWith = (f, e) => { const r = 1.5 + ((f.width ?? 0.6) + (e.width ?? 0.6)) / 2;
+    return Math.abs(f.position.x - e.position.x) < r && Math.abs(f.position.z - e.position.z) < r && Math.abs(f.position.y - e.position.y) < 3; };
+
 /** What to hit from inside: in reach through the wall, never with a golem or a player beside it (a sweep hits them). */
 function target(bot) {
     const eye = bot.entity.position.offset(0, 1.62, 0);
@@ -128,7 +133,7 @@ function target(bot) {
     const hp = (e) => e.metadata?.[9] ?? 20;
     const sweeps = /sword/.test(bot.heldItem?.name ?? '') || !!skills.bestWeapon(bot, false)?.name.includes('sword');
     return walkersNear(bot, 6).filter(e => e.name !== 'creeper' && box(e) <= REACH && !skills.justHit(bot, e)
-        && !(sweeps && friends.some(f => f.position.distanceTo(e.position) < 2.2)))
+        && !(sweeps && friends.some(f => f.position.distanceTo(e.position) < 2.2 || sweptWith(f, e))))
         .sort((a, b) => (isTrident(b) - isTrident(a)) || hp(a) - hp(b) || box(a) - box(b))[0] ?? null;
 }
 
@@ -268,7 +273,7 @@ async function hold(bot, opt) {
             if (t) in_reach_at = now;
             // (v2) nobody comes to the walls: out to them
             if (!t && sealed(bot, cell) && now - in_reach_at > idle_ms && bot.health >= OUT_HEALTH && outFor(bot)) {
-                if (await climbOut(bot, cell)) { out_until = Date.now() + OUT_MS; return 'out after them'; }
+                if (await climbOut(bot, cell)) { out_until = Date.now() + OUT_MS; came_out = true; return 'out after them'; }
                 in_reach_at = Date.now();
                 continue;
             }
@@ -338,29 +343,33 @@ async function hunt(bot, e, crowd) {
     return bot.interrupt_code ? 'interrupted' : Date.now() < until ? 'dead' : 'time';
 }
 
-/** (v2) Out of the cell: undefined when that is over (v1's conditions decide), null to leave the round to the ordinary fight, or a plan. */
-export function outside(agent, bot, now, { goes, opt }) {
-    if (now >= out_until) return undefined;
+/** (v2) Out of the cell on purpose: no new one for now. Over when a crowd closes in, he is hurt, or what is about changes. */
+function staysOut(bot, now, crowd) {
+    if (now >= out_until) return false;
+    if (outFor(bot) && walkersNear(bot, CROWD).length <= crowd && !(bot.health < BACK_HEALTH && walkersNear(bot, 16).length)) return true;
+    out_until = 0;
+    return false;
+}
+
+/** (v2) He came out, and the ordinary fight stands idle with walkers about: to the nearest. Null: nothing to do. */
+export function leftAlone(agent, bot, now, { goes, opt }) {
     const about = outFor(bot), crowd = opt('tactics.pillbox.exit_max');
-    if (!about || walkersNear(bot, CROWD).length > crowd || (bot.health < BACK_HEALTH && walkersNear(bot, 16).length)) { out_until = 0; return undefined; }
-    if (!goes || (skills.canShoot(bot) && skills.walkersToShoot(bot).length)) return null;
-    // idle, round after round: the ordinary fight has no answer to what is left
-    if (!agent.isIdle() || now - left_seen > 1500) left_since = now;
+    if (!goes || !about || !agent.isIdle() || now - left_seen > 1500) left_since = now;
     left_seen = now;
+    if (now - left_since <= LEFT_MS || bot.health < OUT_HEALTH || walkersNear(bot, CROWD).length > crowd) return null;
+    if (skills.canShoot(bot) && skills.walkersToShoot(bot).length) return null;
     const e = about[0], far = e.position.distanceTo(bot.entity.position);
-    if (now - left_since > LEFT_MS) return { owner: 'aggression', message: `Going after the ${e.name}.`, run: async () => {
+    return { owner: 'aggression', message: `Going after the ${e.name}.`, run: async () => {
         note(`hunt ${e.name} ${far.toFixed(1)} off, ${(e.position.y - bot.entity.position.y).toFixed(1)} up: ${await hunt(bot, e, crowd)}`);
         left_seen = 0;
     } };
-    return null;
 }
 
-let tried_at = 0, last_how = '', out_until = 0, left_since = 0, left_seen = 0;
-async function plan(agent, { bot, now, goes, defends, opt }) {
+let tried_at = 0, last_how = '', out_until = 0, left_since = 0, left_seen = 0, came_out = false;
+/** v1's conditions for the cell. */
+function cellPlan({ bot, now, goes, defends, opt }) {
     if (!opt('tactics.pillbox.on')) return null;
     if (!bot.entity?.onGround || bot.entity.isInWater || bot.entity.isInLava) return null;
-    const out = outside(agent, bot, now, { goes, opt });
-    if (out !== undefined) return out;
     const cell = cellOf(bot);
     const inside = sealed(bot, cell);
     const walkers = walkersNear(bot, 16);
@@ -383,6 +392,14 @@ async function plan(agent, { bot, now, goes, defends, opt }) {
         console.log(`(lab) pillbox v2: ${how}`);
         tried_at = Date.now();
     } };
+}
+
+async function plan(agent, ctx) {
+    const { bot, now, opt } = ctx;
+    if (!opt('tactics.pillbox.on') || !bot.entity) return null;
+    if (came_out && !walkersNear(bot, FAR).length) { came_out = false; out_until = 0; } // that fight is over
+    const p = staysOut(bot, now, opt('tactics.pillbox.exit_max')) ? null : cellPlan(ctx);
+    return p ?? (came_out && !sealed(bot, cellOf(bot)) ? leftAlone(agent, bot, now, ctx) : null);
 }
 
 export const versions = { 'tactics.pillbox': { v2: plan } };

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Vec3 } from 'vec3';
-import { outFor, wayOut, wayThrough, standBy, outside } from './index.js';
+import { outFor, wayOut, wayThrough, standBy, sweptWith, versions } from './index.js';
 
 const CELL = new Vec3(0, 0, 0);
 const key = (x, y, z) => `${x},${y},${z}`;
@@ -18,7 +18,6 @@ function box(mobs = [], extra = []) {
         blockAt: (p) => { const f = p.floored(); const s = f.y < 0 || blocks.has(key(f.x, f.y, f.z)); return { name: s ? 'cobblestone' : 'air', boundingBox: s ? 'block' : 'empty', position: f }; } };
 }
 const zombie = (...at) => ({ name: 'zombie', at });
-const opt = (p) => ({ 'tactics.pillbox.exit_max': 3 })[p];
 
 test('out for zombies, the nearest first', () => {
     const about = outFor(box([zombie(12, 0, 0), zombie(5, 0, 0)]));
@@ -53,6 +52,13 @@ test('a zombie down a hole is hit from its edge', () => {
     assert.deepEqual(standBy(bot, bot.entities[1]), new Vec3(3.5, 0, 0.5));
 });
 
-test('never out: v1 conditions decide', () => {
-    assert.equal(outside({ isIdle: () => true }, box([zombie(12, 0, 0)]), Date.now(), { goes: true, opt }), undefined);
+test('a golem at the corner of the sweep is spared, one well off is not in the way', () => {
+    const at = (x, z, width) => ({ position: new Vec3(x, 0, z), width });
+    assert.equal(sweptWith(at(1.9, 1.9, 1.4), at(0, 0, 0.6)), true);
+    assert.equal(sweptWith(at(3, 0, 1.4), at(0, 0, 0.6)), false);
+});
+
+test('pillbox off: no plan', async () => {
+    const ctx = { bot: box([zombie(5, 0, 0)]), now: Date.now(), goes: true, opt: () => false };
+    assert.equal(await versions['tactics.pillbox'].v2({ isIdle: () => true }, ctx), null);
 });
