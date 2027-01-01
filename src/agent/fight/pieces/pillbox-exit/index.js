@@ -16,12 +16,14 @@
 //           to it, so RED goes to one further off himself, and to one it leaves alone: typically a zombie that fell
 //           into the companion's hole (a replay of loop-2001 horde5|wood|hills|blocks|hiding: the last one stood in it,
 //           4.8 blocks off, from 23 s to the end at 300 s). He hits it from the edge.
+//           Beside a golem or the companion his blows out there go out from a jump (no sweep), as in swing-safety.
 //           More than exit_max walkers within 7 blocks, or health under 10: the cell again (v1's conditions).
 //   sweep   a sword blow spares a golem or the companion by the sweep's own box, not a 2.2 circle (a golem is wider).
 //   stays in  while anything but zombies, husks, plain drowned and spiders is about (tridents, archers, endermen,
 //           vindicators, creepers): the cell is right for those.
 // With version "v1" (the default) pieces/index.js runs pieces/pillbox's own plan and nothing here is called.
 import Vec3 from 'vec3';
+import pf from 'mineflayer-pathfinder';
 import * as mc from '../../../../utils/mcdata.js';
 import * as skills from '../../../library/skills.js';
 
@@ -124,14 +126,14 @@ export const sweptWith = (f, e) => { const r = 1.5 + ((f.width ?? 0.6) + (e.widt
     return Math.abs(f.position.x - e.position.x) < r && Math.abs(f.position.z - e.position.z) < r && Math.abs(f.position.y - e.position.y) < 3; };
 
 /** What to hit from inside: in reach through the wall, never with a golem or a player beside it (a sweep hits them). */
-function target(bot) {
+function target(bot, sparing = true) {
     const eye = bot.entity.position.offset(0, 1.62, 0);
     const box = (e) => { const w = (e.width ?? 0.6) / 2, p = e.position, h = e.height ?? 1.8;
         const c = new Vec3(Math.max(p.x - w, Math.min(eye.x, p.x + w)), Math.max(p.y, Math.min(eye.y, p.y + h)), Math.max(p.z - w, Math.min(eye.z, p.z + w)));
         return c.distanceTo(eye); };
     const friends = Object.values(bot.entities).filter(e => e !== bot.entity && (e.type === 'player' || e.name === 'iron_golem' || e.name === 'snow_golem'));
     const hp = (e) => e.metadata?.[9] ?? 20;
-    const sweeps = /sword/.test(bot.heldItem?.name ?? '') || !!skills.bestWeapon(bot, false)?.name.includes('sword');
+    const sweeps = sparing && (/sword/.test(bot.heldItem?.name ?? '') || !!skills.bestWeapon(bot, false)?.name.includes('sword'));
     return walkersNear(bot, 6).filter(e => e.name !== 'creeper' && box(e) <= REACH && !skills.justHit(bot, e)
         && !(sweeps && friends.some(f => f.position.distanceTo(e.position) < 2.2 || sweptWith(f, e))))
         .sort((a, b) => (isTrident(b) - isTrident(a)) || hp(a) - hp(b) || box(a) - box(b))[0] ?? null;
@@ -315,32 +317,66 @@ export function standBy(bot, e) {
     return found.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))[0] ?? null;
 }
 
+const FRIENDS = new Set(['iron_golem', 'snow_golem', 'villager']);
+const friendBy = (bot, e) => Object.values(bot.entities).some(f => f !== bot.entity && f.position && (f.type === 'player' || FRIENDS.has(f.name)) && sweptWith(f, e));
+
+/** One blow. With a sword and a friend beside t it goes out on the way down from a jump: a blow from the air never sweeps. */
 async function swing(bot, t) {
     const w = skills.bestWeapon(bot, false);
     try {
         if (w && bot.heldItem?.type !== w.type) await bot.equip(w, 'hand');
+        if (/_sword$/.test(bot.heldItem?.name ?? '') && friendBy(bot, t)) {
+            bot.setControlState('jump', true);
+            for (let i = 0; i < 12 && !(!bot.entity.onGround && bot.entity.velocity.y < 0 && i > 3); i++) await bot.waitForTicks(1);
+            bot.setControlState('jump', false);
+            if (bot.entity.onGround || target(bot, false) !== t) return; // no jump here, or it has moved off
+        }
         await bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.8, 0), true);
         bot.attack(t);
         skills.noteSwing(bot, t);
     } catch (err) { /* gone */ }
+    finally { bot.setControlState('jump', false); }
+}
+
+/** Walks to p while `on()` holds. False when there is no way or it took too long. */
+async function walkTo(bot, p, on) {
+    const moves = new pf.Movements(bot);
+    moves.canDig = false;
+    moves.allow1by1towers = false;
+    moves.scafoldingBlocks = [];
+    bot.pathfinder.setMovements(moves);
+    bot.pathfinder.setGoal(new pf.goals.GoalBlock(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)));
+    const until = Date.now() + 8000;
+    let still_since = 0;
+    try {
+        while (on() && Date.now() < until) {
+            if (cellOf(bot).equals(p.floored())) return true;
+            if (bot.pathfinder.isMoving()) still_since = 0;
+            else { still_since ||= Date.now(); if (Date.now() - still_since > 1200) return false; }
+            await sleep(50);
+        }
+        return !on();
+    } finally { bot.pathfinder.setGoal(null); bot.clearControlStates(); }
 }
 
 /** Goes to a walker the ordinary fight leaves alone and hits it till it is dead (or others close in, or he is hurt). */
 async function hunt(bot, e, crowd) {
     const until = Date.now() + HUNT_MS;
-    let last_swing = 0, walks = 0;
-    while (!bot.interrupt_code && Date.now() < until && bot.entities[e.id] === e && e.isValid !== false) {
-        if (bot.health < BACK_HEALTH || walkersNear(bot, CROWD).length > crowd) return 'broke off';
-        const t = target(bot);
+    const there = () => bot.entities[e.id] === e && e.isValid !== false;
+    const fit = () => bot.health >= BACK_HEALTH && walkersNear(bot, CROWD).length <= crowd;
+    let last_swing = 0, misses = 0;
+    while (!bot.interrupt_code && Date.now() < until && there()) {
+        if (!fit()) return 'broke off';
+        const t = target(bot, false);
         if (t) { if (Date.now() - last_swing >= cooldownOf(bot)) { await swing(bot, t); last_swing = Date.now(); } }
-        else if (e.position.distanceTo(bot.entity.position) > 2.9) {
+        else if (!skills.justHit(bot, e)) {
             const p = standBy(bot, e);
-            if (!p || ++walks > 6) return 'no way to it';
-            await skills.goToPosition(bot, p.x, p.y, p.z, 0.5);
+            if (!p || (cellOf(bot).equals(p.floored()) && ++misses > 20)) return 'no way to it';
+            if (!cellOf(bot).equals(p.floored()) && !await walkTo(bot, p, () => !bot.interrupt_code && there() && fit() && !target(bot, false)) && ++misses > 2) return 'no way to it';
         }
         await sleep(50);
     }
-    return bot.interrupt_code ? 'interrupted' : Date.now() < until ? 'dead' : 'time';
+    return bot.interrupt_code ? 'interrupted' : there() ? 'time' : 'dead';
 }
 
 /** (v2) Still the walkers he came out for: one of them is about, and nobody new within 16. */
@@ -361,7 +397,9 @@ export function leftAlone(agent, bot, now, { goes, opt }) {
     const about = outFor(bot), crowd = opt('tactics.pillbox.exit_max');
     if (!goes || !about || !agent.isIdle() || now - left_seen > 1500) left_since = now;
     left_seen = now;
-    if (now - left_since <= LEFT_MS || bot.health < OUT_HEALTH || walkersNear(bot, CROWD).length > crowd) return null;
+    // with a golem or the companion by the nearest, not the ordinary fight's sweeps: his own blows
+    const guarded = !!about && goes && now < out_until && about[0].position.distanceTo(bot.entity.position) <= 8 && friendBy(bot, about[0]) && /sword/.test(skills.bestWeapon(bot, false)?.name ?? '');
+    if ((now - left_since <= LEFT_MS && !guarded) || bot.health < OUT_HEALTH || walkersNear(bot, CROWD).length > crowd) return null;
     if (skills.canShoot(bot) && skills.walkersToShoot(bot).length) return null;
     const e = about[0], far = e.position.distanceTo(bot.entity.position);
     return { owner: 'aggression', message: `Going after the ${e.name}.`, run: async () => {
