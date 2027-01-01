@@ -13,7 +13,7 @@
     ]
    },
    "default": "v1",
-   "description": "Pillbox: v1 = RED stays in the cell till nothing hostile is near; v2 = with nothing in reach for exit_idle_s he climbs out (health 16+, only zombies/spiders about) and hunts them. Needs pillbox.on."
+   "description": "Pillbox: v1 = RED stays in the cell till nothing hostile is near; v2 = with nothing in reach for exit_idle_s he climbs out (health 16+, only zombies/spiders, no golem) and hunts. Needs pillbox.on, lookout off."
   },
   {
    "path": "tactics.pillbox.exit_idle_s",

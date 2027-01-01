@@ -31,6 +31,10 @@ test('in for nobody, a trident, a skeleton or a creeper', () => {
     assert.equal(outFor(box([{ name: 'creeper', at: [9, 0, 0] }])), null);
 });
 
+test('in with an iron golem about', () => {
+    assert.equal(outFor(box([zombie(5, 0, 0), { name: 'iron_golem', at: [9, 0, 0] }])), null);
+});
+
 test('a drowned without a trident is no reason to stay', () => {
     assert.equal(outFor(box([{ name: 'drowned', at: [9, 0, 0] }])).length, 1);
 });

@@ -20,7 +20,8 @@
 //           More than exit_max walkers within 7 blocks, or health under 10: the cell again (v1's conditions).
 //   sweep   a sword blow spares a golem or the companion by the sweep's own box, not a 2.2 circle (a golem is wider).
 //   stays in  while anything but zombies, husks, plain drowned and spiders is about (tridents, archers, endermen,
-//           vindicators, creepers): the cell is right for those.
+//           vindicators, creepers): the cell is right for those. Also with an iron golem about (a hit on it scores 0).
+// With tactics.lookout.on the lookout runs v1's pillbox itself and this version has no say: try the two apart.
 // With version "v1" (the default) pieces/index.js runs pieces/pillbox's own plan and nothing here is called.
 import Vec3 from 'vec3';
 import pf from 'mineflayer-pathfinder';
@@ -161,6 +162,7 @@ async function centre(bot, cell) {
 export function outFor(bot) {
     const about = walkersNear(bot, FAR);
     if (!about.length || about.some(e => !EASY.has(e.name) || isTrident(e))) return null;
+    if (Object.values(bot.entities).some(e => e.name === 'iron_golem' && e.isValid !== false && e.position?.distanceTo(bot.entity.position) < FAR)) return null; // it goes for the same walkers: his blows out there hit it (two smokes of golem_horde|wood|corridor|blocks|hiding)
     const me = bot.entity.position;
     return about.sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me));
 }
