@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Vec3 } from 'vec3';
-import { outFor, wayOut, wayThrough, standBy, sweptWith, versions } from './index.js';
+import { outFor, wayOut, wayThrough, standBy, sweptWith, sameFight, versions } from './index.js';
 
 const CELL = new Vec3(0, 0, 0);
 const key = (x, y, z) => `${x},${y},${z}`;
@@ -56,6 +56,14 @@ test('a golem at the corner of the sweep is spared, one well off is not in the w
     const at = (x, z, width) => ({ position: new Vec3(x, 0, z), width });
     assert.equal(sweptWith(at(1.9, 1.9, 1.4), at(0, 0, 0.6)), true);
     assert.equal(sweptWith(at(3, 0, 1.4), at(0, 0, 0.6)), false);
+});
+
+test('the next pack is another fight: he may wall in at once', () => {
+    const bot = box([zombie(5, 0, 0), zombie(20, 0, 0)]); // ids 1 and 2
+    assert.equal(sameFight(bot, new Set([1, 2])), true);
+    assert.equal(sameFight(bot, new Set([1])), true);
+    assert.equal(sameFight(bot, new Set([2])), false);
+    assert.equal(sameFight(bot, new Set([7])), false);
 });
 
 test('pillbox off: no plan', async () => {

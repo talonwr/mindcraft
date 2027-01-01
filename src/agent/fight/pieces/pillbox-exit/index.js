@@ -273,7 +273,7 @@ async function hold(bot, opt) {
             if (t) in_reach_at = now;
             // (v2) nobody comes to the walls: out to them
             if (!t && sealed(bot, cell) && now - in_reach_at > idle_ms && bot.health >= OUT_HEALTH && outFor(bot)) {
-                if (await climbOut(bot, cell)) { out_until = Date.now() + OUT_MS; came_out = true; return 'out after them'; }
+                if (await climbOut(bot, cell)) { out_until = Date.now() + OUT_MS; came_out = new Set(walkersNear(bot, FAR).map(e => e.id)); return 'out after them'; }
                 in_reach_at = Date.now();
                 continue;
             }
@@ -343,6 +343,11 @@ async function hunt(bot, e, crowd) {
     return bot.interrupt_code ? 'interrupted' : Date.now() < until ? 'dead' : 'time';
 }
 
+/** (v2) Still the walkers he came out for: one of them is about, and nobody new within 16. */
+export function sameFight(bot, ids) {
+    return walkersNear(bot, FAR).some(e => ids.has(e.id)) && walkersNear(bot, 16).every(e => ids.has(e.id));
+}
+
 /** (v2) Out of the cell on purpose: no new one for now. Over when a crowd closes in, he is hurt, or what is about changes. */
 function staysOut(bot, now, crowd) {
     if (now >= out_until) return false;
@@ -365,7 +370,8 @@ export function leftAlone(agent, bot, now, { goes, opt }) {
     } };
 }
 
-let tried_at = 0, last_how = '', out_until = 0, left_since = 0, left_seen = 0, came_out = false;
+let tried_at = 0, last_how = '', out_until = 0, left_since = 0, left_seen = 0;
+let came_out = null; // the ids of the walkers he came out for: anyone else near is another fight, and v1's conditions hold for it
 /** v1's conditions for the cell. */
 function cellPlan({ bot, now, goes, defends, opt }) {
     if (!opt('tactics.pillbox.on')) return null;
@@ -397,7 +403,7 @@ function cellPlan({ bot, now, goes, defends, opt }) {
 async function plan(agent, ctx) {
     const { bot, now, opt } = ctx;
     if (!opt('tactics.pillbox.on') || !bot.entity) return null;
-    if (came_out && !walkersNear(bot, FAR).length) { came_out = false; out_until = 0; } // that fight is over
+    if (came_out && !sameFight(bot, came_out)) { came_out = null; out_until = 0; }
     const p = staysOut(bot, now, opt('tactics.pillbox.exit_max')) ? null : cellPlan(ctx);
     return p ?? (came_out && !sealed(bot, cellOf(bot)) ? leftAlone(agent, bot, now, ctx) : null);
 }
