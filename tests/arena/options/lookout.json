@@ -1,0 +1,12 @@
+{
+ "piece": "lookout",
+ "by": "tactician",
+ "why": "Boxed RED wins the first 30 s and then waits out the clock: in loop-2007's ring fights in light gear with blocks 193 of 260 time out at 20 health with about 8 of 20 skeletons left (pillagers light with blocks: 106 of 266). Replay: 9 kills in 30 s, 3 in the next 270 s, the rest wander 5-20 blocks off. Vanilla: a mob forgets what it has not seen for 3 s. A hop with the roof off shows him over the walls for under half a second: long enough to be targeted again, too short for an archer to stop and shoot (20 ticks of sight), so it walks up to the wall, in reach.",
+ "options": [
+  { "path": "tactics.lookout.on", "schema": { "type": "boolean" }, "default": false, "description": "Lookout (needs pillbox.on): with nobody in reach of his pillbox RED opens the roof and hops, so mobs that lost sight of him come back to the walls." },
+  { "path": "tactics.lookout.idle_s", "schema": { "type": "number", "minimum": 1, "maximum": 30 }, "default": 4, "description": "Lookout: seconds with mobs about but none in reach of the pillbox before RED starts on the roof (10 s to dig, once)." },
+  { "path": "tactics.lookout.hops", "schema": { "type": "integer", "minimum": 1, "maximum": 6 }, "default": 3, "description": "Lookout: hops each time; one hop shows him to about half of the mobs in range, three to nearly all." },
+  { "path": "tactics.lookout.every_s", "schema": { "type": "number", "minimum": 0.5, "maximum": 15 }, "default": 2.5, "description": "Lookout: seconds between hops while none is in reach (a mob forgets him after 3 s unseen)." },
+  { "path": "tactics.lookout.min_health", "schema": { "type": "number", "minimum": 4, "maximum": 19 }, "default": 10, "description": "Lookout: below this health the roof goes back on, until he has healed." }
+ ]
+}
