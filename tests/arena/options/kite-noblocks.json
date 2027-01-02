@@ -1,0 +1,19 @@
+{
+ "piece": "kite-noblocks",
+ "by": "designer",
+ "why": "archers-bow, loop-2527 (kite in no gear or leather, from one mob) against the best loop-2426, medium under way: +0.07 without blocks, -0.14 with blocks. The kite is asked before the pillbox, so RED runs from a ring with 64 cobblestone in his pack. v2 is the same kite, only when he has no blocks the box, the wall or the pillar could use.",
+ "options": [
+  {
+   "path": "tactics.kite.version",
+   "schema": {
+    "type": "string",
+    "enum": [
+     "v1",
+     "v2"
+    ]
+   },
+   "default": "v1",
+   "description": "v2 = the kite only when RED has no usable blocks (under 10, or under pillar_up.min_blocks against walkers alone); with blocks as if kite.on were false. Needs kite.on."
+  }
+ ]
+}
