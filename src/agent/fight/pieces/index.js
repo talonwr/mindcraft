@@ -46,7 +46,7 @@ export function install(bot) {
 export async function plan(agent, ctx) {
     if (!anyOn) return null;
     await load();
-    for (const { piece, mod } of loaded) if (mod.plan) { const p = await pick(`tactics.${piece}`, mod.plan)(agent, { ...ctx, S, opt }); if (p) return p; } // a piece's plan has versions too (tactics.pillbox.version)
+    for (const { piece, mod } of loaded) if (mod.plan) { const p = await pick(`tactics.${piece}_exit`, pick(`tactics.${piece}`, mod.plan))(agent, { ...ctx, S, opt }); if (p) return p; } // a piece's plan has versions too (tactics.pillbox.version; over it tactics.pillbox_exit.version)
     return null;
 }
 

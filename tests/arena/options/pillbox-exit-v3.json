@@ -1,0 +1,19 @@
+{
+ "piece": "pillbox-exit-v3",
+ "by": "designer",
+ "why": "Pillbox v2 (pillbox-exit) plus three fixes from Critic's review: the pathfinder gets its own movements back after a hunt's walk; RED counts as out only once he is down from the wall, not on top of it; the log no longer goes quiet after 80 lines. v2 stays as it is, for the setups already queued on it.",
+ "options": [
+  {
+   "path": "tactics.pillbox_exit.version",
+   "schema": {
+    "type": "string",
+    "enum": [
+     "v1",
+     "v3"
+    ]
+   },
+   "default": "v1",
+   "description": "v1 = tactics.pillbox.version decides; v3 = pillbox v2 plus three fixes, whatever that says. Needs pillbox.on, lookout off; uses pillbox.exit_idle_s and exit_max."
+  }
+ ]
+}
